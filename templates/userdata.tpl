@@ -76,6 +76,22 @@ else
     log_perf() { :; }  # No-op function when disabled
 fi
 
+# Detect OS: Amazon Linux 2 vs Amazon Linux 2023
+# AL2 uses yum (no --allowerasing), has cronie preinstalled, no dnf
+# AL2023 uses dnf/yum (supports --allowerasing), needs cronie installed
+IS_AL2=false
+IS_AL2023=false
+if grep -q '^VERSION_ID="2"' /etc/os-release 2>/dev/null; then
+	IS_AL2=true
+	echo "[OS] Detected Amazon Linux 2"
+elif grep -q '^VERSION_ID="2023"' /etc/os-release 2>/dev/null; then
+	IS_AL2023=true
+	echo "[OS] Detected Amazon Linux 2023"
+else
+	echo "[OS] Unknown OS, assuming AL2023 behavior"
+	IS_AL2023=true
+fi
+
 echo {{APIGATEWAY}} > /root/apigateway
 
 log_perf "Environment Setup" "START"
@@ -114,24 +130,31 @@ export BUCKETREGION=${userdataRegion}
 echo "Using dictionary bucket $BUCKET";
 
 log_perf "Driver and Package Installation" "START"
-# Clear stale CUDA repo metadata cache from the AMI.
-# The Deep Learning AMI ships with cached repodata whose hash-prefixed filenames
-# may no longer exist on NVIDIA's CDN. This causes 404s on any yum operation.
-dnf clean all --disablerepo='*' --enablerepo='cuda*' 2>/dev/null || true
-rm -rf /var/cache/dnf/cuda-rhel9-x86_64* 2>/dev/null || true
+
+if [[ "$IS_AL2023" == "true" ]]; then
+	# Clear stale CUDA repo metadata cache from the AMI.
+	# The Deep Learning AMI ships with cached repodata whose hash-prefixed filenames
+	# may no longer exist on NVIDIA's CDN. This causes 404s on any yum operation.
+	dnf clean all --disablerepo='*' --enablerepo='cuda*' 2>/dev/null || true
+	rm -rf /var/cache/dnf/cuda-rhel9-x86_64* 2>/dev/null || true
+fi
 
 # AMD drivers are only available on AL2
 if [[ `lspci | grep AMD | wc -l` -gt 0 ]]; then
 	aws s3 cp s3://$BUCKET/components-v3/epel.rpm .
 	rpm -Uvh epel.rpm
 	yum install -y jq opencl-amdgpu-pro
-else
+elif [[ "$IS_AL2023" == "true" ]]; then
 	# AL2023 does not support crontab by default
 	yum install -y cronie
 	systemctl start crond.service
 fi
 
-yum install -y --allowerasing jq curl tar xz
+if [[ "$IS_AL2023" == "true" ]]; then
+	yum install -y --allowerasing jq curl tar xz
+else
+	yum install -y jq curl tar xz
+fi
 log_perf "Driver and Package Installation" "DONE"
 
 log_perf "7-Zip Binary Download" "START"
