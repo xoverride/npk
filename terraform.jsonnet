@@ -15,7 +15,6 @@ local cognito_iam_roles = import 'jsonnet/cognito_iam_roles.libsonnet';
 local dynamodb = import 'jsonnet/dynamodb.libsonnet';
 local dynamodb_settings = import 'jsonnet/dynamodb_settings.libsonnet';
 local ec2_iam_roles = import 'jsonnet/ec2_iam_roles.libsonnet';
-local gpu_instance_families = import 'jsonnet/gpu_instance_families.json';
 local keepers = import 'jsonnet/keepers.libsonnet';
 local lambda = import 'jsonnet/lambda.libsonnet';
 // local lambda_functions = import 'jsonnet/lambda_functions.libsonnet';
@@ -46,7 +45,6 @@ local settings = {
 	primaryRegion: "us-west-2",
 } + npksettings + {
 	familyRegions: validatedSettings.familyRegions,
-	families: gpu_instance_families,
 	regions: validatedSettings.regions,
 	quotas: validatedSettings.quotas,
 	useCustomDNS: std.objectHas(validatedSettings, 'dnsBaseName'),
@@ -60,7 +58,6 @@ local settings = {
 
 local accountDetails = {
 	primaryRegion: settings.primaryRegion,
-	families: gpu_instance_families,
 	regions: validatedSettings.regions,
 	quotas: validatedSettings.quotas
 };
@@ -1260,7 +1257,6 @@ local catalogRegions = if std.objectHas(settings, 'useRegions')
 						saml_domain: "",
 						saml_redirect: "",
 						familyRegions: std.strReplace(std.manifestJsonEx(settings.familyRegions, ""), "\n", ""),
-						families: std.strReplace(std.manifestJsonEx(settings.families, ""), "\n", ""),
 						quotas: std.strReplace(std.manifestJsonEx(settings.quotas, ""), "\n", ""),
 						regions: std.strReplace(std.manifestJsonEx(settings.regions, ""), "\n", ""),
 						api_gateway_url: if settings.useCustomDNS then
