@@ -68,6 +68,9 @@ local accountDetails = {
 local apiName = "npkv3-%s" % std.md5(modules.random())[0:5];
 
 local regionKeys = std.objectFields(settings.regions);
+local catalogRegions = if std.objectHas(settings, 'useRegions')
+	then std.setInter(std.set(settings.useRegions), std.set(regionKeys))
+	else regionKeys;
 
 {
 	[if settings.useCustomDNS then 'acm.tf.json' else null]: {
@@ -502,7 +505,7 @@ local regionKeys = std.objectFields(settings.regions);
 			variables: {
 				catalogTable: "${aws_dynamodb_table.gpu_catalog.name}",
 				catalogTtl: "86400",
-				useRegions: std.manifestJsonEx(regionKeys, "")
+				useRegions: std.manifestJsonEx(catalogRegions, "")
 			}
 		}
 	}, {
@@ -536,7 +539,7 @@ local regionKeys = std.objectFields(settings.regions);
 
 				catalogTable: "${aws_dynamodb_table.gpu_catalog.name}",
 				catalogTtl: "86400",
-				useRegions: std.manifestJsonEx(regionKeys, ""),
+				useRegions: std.manifestJsonEx(catalogRegions, ""),
 				www_dns_names: settings.wwwEndpoint,
 				campaign_max_price: "${var.campaign_max_price}",
 				quotas: std.strReplace(std.manifestJsonEx(settings.quotas, ""), "\n", ""),

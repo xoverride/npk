@@ -38,6 +38,34 @@ function fakeStore(initial) {
 
 const regions = ['us-east-1'];
 
+test('build sends the GPU-family instance-type filter on every page of both describe calls', async () => {
+  const calls = [];
+  const ec2Factory = (region) => ({
+    describeInstanceTypes: (params) => ({
+      promise: async () => {
+        calls.push({ op: 'types', params });
+        return params.NextToken ? { InstanceTypes: [] } : { InstanceTypes: [g5], NextToken: 'p2' };
+      },
+    }),
+    describeInstanceTypeOfferings: (params) => ({
+      promise: async () => {
+        calls.push({ op: 'offerings', params });
+        return params.NextToken
+          ? { InstanceTypeOfferings: [] }
+          : { InstanceTypeOfferings: [{ InstanceType: 'g5.xlarge', Location: `${region}a` }], NextToken: 'p2' };
+      },
+    }),
+  });
+  await refreshIfStale({ ttlSeconds: 100, ec2Factory, store: fakeStore(null), regions });
+  const expected = [{ Name: 'instance-type', Values: ['g*', 'p*', 'vt*'] }];
+  for (const op of ['types', 'offerings']) {
+    const opCalls = calls.filter((c) => c.op === op);
+    assert.equal(opCalls.length, 2, `${op} paginated twice`);
+    for (const c of opCalls) assert.deepEqual(c.params.Filters, expected, `${op} page filter`);
+    assert.equal(opCalls[1].params.NextToken, 'p2');
+  }
+});
+
 test('refreshIfStale builds and stores when cache empty', async () => {
   const store = fakeStore(null);
   const calls = [];

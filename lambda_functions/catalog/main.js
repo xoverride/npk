@@ -17,11 +17,16 @@ function configuredRegions() {
   return JSON.parse(process.env.useRegions || '[]');
 }
 
+// Cheap server-side pre-narrowing; the GPU gate itself stays client-side in materialize.
+const GPU_FAMILY_FILTER = [{ Name: 'instance-type', Values: ['g*', 'p*', 'vt*'] }];
+
 async function describeAllTypes(ec2) {
   const items = [];
   let NextToken;
   do {
-    const res = await ec2.describeInstanceTypes(NextToken ? { NextToken } : {}).promise();
+    const params = { Filters: GPU_FAMILY_FILTER };
+    if (NextToken) params.NextToken = NextToken;
+    const res = await ec2.describeInstanceTypes(params).promise();
     items.push(...(res.InstanceTypes || []));
     NextToken = res.NextToken;
   } while (NextToken);
@@ -33,7 +38,7 @@ async function describeAllOfferings(ec2) {
   const byType = {};
   let NextToken;
   do {
-    const params = { LocationType: 'availability-zone' };
+    const params = { LocationType: 'availability-zone', Filters: GPU_FAMILY_FILTER };
     if (NextToken) params.NextToken = NextToken;
     const res = await ec2.describeInstanceTypeOfferings(params).promise();
     for (const o of res.InstanceTypeOfferings || []) {
