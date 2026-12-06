@@ -670,6 +670,7 @@ local regionKeys = std.objectFields(settings.regions);
 					for region in regionKeys
 				}, ""),
 				dictionaryBucket: "${aws_s3_bucket.dictionary.id}",
+				catalogTable: "${aws_dynamodb_table.gpu_catalog.name}",
 				apigateway: if settings.useCustomDNS then
 					settings.apiEndpoint
 				else

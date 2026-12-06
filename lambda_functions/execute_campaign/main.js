@@ -2,32 +2,10 @@
 
 const fs = require('fs');
 const aws = require('aws-sdk');
+const { amiNameFor } = require('../catalog/catalog_core');
+const { getCatalog } = require('../catalog/catalog_store');
 
 const accountDetails = JSON.parse(fs.readFileSync('./accountDetails.json', 'ascii'));
-const archs = Object.keys(accountDetails.families).reduce((acc, curr) => {
-	Object.keys(accountDetails.families[curr].instances).forEach((instance) => {
-		acc[instance] = accountDetails.families[curr].architecture || "x86_64";
-	});
-
-	return acc;
-}, {});
-
-const amis = Object.keys(accountDetails.families).reduce((acc, curr) => {
-	Object.keys(accountDetails.families[curr].instances).forEach((instance) => {
-		acc[instance] = accountDetails.families[curr].ami || false;
-	});
-
-	return acc;
-}, {});
-
-const owners = Object.keys(accountDetails.families).reduce((acc, curr) => {
-	Object.keys(accountDetails.families[curr].instances).forEach((instance) => {
-		acc[instance] = accountDetails.families[curr].owner || false;
-	});
-
-	return acc;
-}, {});
-
 const ddb = new aws.DynamoDB({ region: accountDetails.primaryRegion });
 const s3 = new aws.S3({ region: accountDetails.primaryRegion });
 
@@ -36,6 +14,19 @@ let origin = "";
 let variables = {};
 
 const cognito = new aws.CognitoIdentityServiceProvider({region: accountDetails.primaryRegion, apiVersion: "2016-04-18"});
+
+async function assertTypeOffered(ec2, instanceType, region) {
+	const res = await ec2.describeInstanceTypeOfferings({
+		LocationType: 'availability-zone',
+		Filters: [{ Name: 'instance-type', Values: [instanceType] }]
+	}).promise();
+
+	if (!res.InstanceTypeOfferings || res.InstanceTypeOfferings.length === 0) {
+		throw Object.assign(new Error(`${instanceType} is not available in ${region}`), { code: 'UNAVAILABLE' });
+	}
+}
+
+exports.assertTypeOffered = assertTypeOffered;
 
 exports.main = async function(event, context, callback) {
 
@@ -423,19 +414,28 @@ exports.main = async function(event, context, callback) {
     	Values: ["ebs"]
     }];
 
+	// Architecture comes from the runtime catalog; unknown types default to x86_64.
+	const catalog = await getCatalog();
+	let architecture = "x86_64";
+
+	for (const family of Object.values((catalog && catalog.families) || {})) {
+		if (family.instances && Object.prototype.hasOwnProperty.call(family.instances, manifest.instanceType)) {
+			architecture = family.architecture || architecture;
+			break;
+		}
+	}
+
 	imageFilters.push({
     	Name: "architecture",
-    	Values: [archs[manifest.instanceType]]
+    	Values: [architecture]
     });
-
-    const defaultImageName = "Deep Learning Base AMI with Single CUDA (Amazon Linux 2023) ????????";
 
 	imageFilters.push({
     	Name: "name",
-    	Values: [amis[manifest.instanceType] || defaultImageName]
+    	Values: [amiNameFor(architecture)]
     });
 
-    const imageOwner = owners[manifest.instanceType] || "amazon";
+    const imageOwner = "amazon";
 
     console.log(imageFilters);
     console.log("Image owner:", imageOwner);
@@ -599,6 +599,13 @@ exports.main = async function(event, context, callback) {
 	}
 
 	let spotFleetRequest;
+
+	try {
+		await assertTypeOffered(ec2, manifest.instanceType, manifest.region);
+	} catch (e) {
+		console.log("Instance type not offered.", e);
+		return respond(400, {}, `${manifest.instanceType} is not available in ${manifest.region}`, false);
+	}
 
 	try {
 		spotFleetRequest = await ec2.requestSpotFleet(spotFleetParams).promise();
