@@ -20,6 +20,9 @@ lambda_functions/proxy_api_handler/userdata.sh
 lambda_functions/execute_campaign/userdata.sh
 lambda_functions/execute_campaign/catalog_core.js
 lambda_functions/execute_campaign/catalog_store.js
+lambda_functions/create_campaign/catalog.js
+lambda_functions/create_campaign/catalog_core.js
+lambda_functions/create_campaign/catalog_store.js
 templates/api-handler-variables.tpl
 templates/npk_settings.tpl
 tools/components/*

@@ -529,9 +529,14 @@ local regionKeys = std.objectFields(settings.regions);
 		timeout: 20,
 		memory_size: 512,
 
+		depends_on: ["null_resource.stage_catalog-create_campaign"],
+
 		environment: {
 			variables: {
 
+				catalogTable: "${aws_dynamodb_table.gpu_catalog.name}",
+				catalogTtl: "86400",
+				useRegions: std.manifestJsonEx(regionKeys, ""),
 				www_dns_names: settings.wwwEndpoint,
 				campaign_max_price: "${var.campaign_max_price}",
 				quotas: std.strReplace(std.manifestJsonEx(settings.quotas, ""), "\n", ""),
@@ -588,13 +593,15 @@ local regionKeys = std.objectFields(settings.regions);
 		},{
 			sid: "catalogEc2",
 			actions: [
-				"ec2:DescribeInstanceTypeOfferings"
+				"ec2:DescribeInstanceTypeOfferings",
+				"ec2:DescribeInstanceTypes"
 			],
 			resources: ["*"]
 		},{
 			sid: "catalogDdb",
 			actions: [
-				"dynamodb:GetItem"
+				"dynamodb:GetItem",
+				"dynamodb:PutItem"
 			],
 			resources: [
 				"${aws_dynamodb_table.gpu_catalog.arn}"
@@ -1181,6 +1188,16 @@ local regionKeys = std.objectFields(settings.regions);
 					provisioner: [{
 						"local-exec": {
 							command: "cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/execute_campaign/\"" % { p: sonnetry.path() }
+						}
+					}]
+				},
+				"stage_catalog-create_campaign": {
+					triggers: {
+						always: "${timestamp()}"
+					},
+					provisioner: [{
+						"local-exec": {
+							command: "cp \"%(p)s/lambda_functions/catalog/main.js\" \"%(p)s/lambda_functions/create_campaign/catalog.js\" && cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/create_campaign/\"" % { p: sonnetry.path() }
 						}
 					}]
 				}

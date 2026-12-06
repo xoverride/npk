@@ -5,13 +5,8 @@ const aws = require('aws-sdk');
 const uuid = require('uuid/v4');
 
 const accountDetails = JSON.parse(fs.readFileSync('./accountDetails.json', 'ascii'));
-const vcpus = Object.keys(accountDetails.families).reduce((acc, curr) => {
-	Object.keys(accountDetails.families[curr].instances).forEach((instance) => {
-		acc[instance] = accountDetails.families[curr].instances[instance];
-	});
-
-	return acc;
-}, {});
+const { refreshIfStale } = require('./catalog');
+const { validateInstanceAndRegion } = require('./validate');
 
 const ddb = new aws.DynamoDB({ region: accountDetails.primaryRegion });
 const s3 = new aws.S3({ region: accountDetails.primaryRegion });
@@ -21,8 +16,6 @@ const cognito = new aws.CognitoIdentityServiceProvider({region: accountDetails.p
 let cb = "";
 let origin = "";
 let variables = {};
-
-var allowed_regions = Object.keys(accountDetails.quotas);
 
 exports.main = async function(event, context, callback) {
 
@@ -165,15 +158,20 @@ exports.main = async function(event, context, callback) {
 
 	verifiedManifest.instanceDuration = campaign.instanceDuration;
 
-	if (allowed_regions.indexOf(campaign.region) < 0) {
-		return respond(400, {}, campaign.region + " is not a valid or allowed region", false);
+	let catalog;
+	try {
+		catalog = await refreshIfStale({ force: false, ttlSeconds: Number(process.env.catalogTtl) || 86400 });
+	} catch (e) {
+		console.log('catalog refresh failed', e);
+		return respond(500, {}, 'Unable to load GPU catalog for validation.', false);
+	}
+
+	const validation = validateInstanceAndRegion(catalog, campaign.instanceType, campaign.region);
+	if (!validation.ok) {
+		return respond(validation.status, {}, validation.msg, false);
 	}
 
 	verifiedManifest.region = campaign.region;
-
-	if (Object.keys(vcpus).indexOf(campaign.instanceType) < 0) {
-		return respond(400, {}, campaign.instanceType + " is not a valid or allowed instance type.", false);
-	}
 
 	let quota = 0;
 	switch (campaign.instanceType.split("")[0]) {
@@ -190,7 +188,7 @@ exports.main = async function(event, context, callback) {
 		break;
 	}
 
-	const neededVCPUs = vcpus[campaign.instanceType] * parseInt(campaign.instanceCount);
+	const neededVCPUs = validation.vcpu *parseInt(campaign.instanceCount);
 	if (quota < neededVCPUs) {
 		return respond(400, {}, "Order exceeds account quota limits. Needs " + neededVCPUs + " but account is limited to " + quota, false);
 	}
