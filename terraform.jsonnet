@@ -678,7 +678,7 @@ local regionKeys = std.objectFields(settings.regions);
 			}
 		},
 
-		depends_on: ["local_file.userdata_template"]
+		depends_on: ["local_file.userdata_template", "null_resource.stage_catalog-execute_campaign"]
 	}, {
 		statement: [{
 			sid: "s3GetUserFile",
@@ -1165,6 +1165,24 @@ local regionKeys = std.objectFields(settings.regions);
 				},
 				status_reporter_dlq: {
 					name: "status_reporter_dlq"
+				}
+			}
+		}
+	},
+	// Stage the shared catalog modules beside execute_campaign's main.js so they
+	// are included in its zip (archive_file only zips that lambda's own dir).
+	'stage_catalog.tf.json': {
+		resource: {
+			null_resource: {
+				"stage_catalog-execute_campaign": {
+					triggers: {
+						always: "${timestamp()}"
+					},
+					provisioner: [{
+						"local-exec": {
+							command: "cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/execute_campaign/\"" % { p: sonnetry.path() }
+						}
+					}]
 				}
 			}
 		}

@@ -2,8 +2,8 @@
 
 const fs = require('fs');
 const aws = require('aws-sdk');
-const { amiNameFor } = require('../catalog/catalog_core');
-const { getCatalog } = require('../catalog/catalog_store');
+const { amiNameFor } = require('./catalog_core');
+const { getCatalog } = require('./catalog_store');
 
 const accountDetails = JSON.parse(fs.readFileSync('./accountDetails.json', 'ascii'));
 const ddb = new aws.DynamoDB({ region: accountDetails.primaryRegion });
@@ -415,8 +415,14 @@ exports.main = async function(event, context, callback) {
     }];
 
 	// Architecture comes from the runtime catalog; unknown types default to x86_64.
-	const catalog = await getCatalog();
+	let catalog = null;
 	let architecture = "x86_64";
+
+	try {
+		catalog = await getCatalog();
+	} catch (e) {
+		console.log("Failed to read GPU catalog, defaulting to x86_64.", e);
+	}
 
 	for (const family of Object.values((catalog && catalog.families) || {})) {
 		if (family.instances && Object.prototype.hasOwnProperty.call(family.instances, manifest.instanceType)) {

@@ -13,6 +13,9 @@ fs.readFileSync = (p, ...rest) => p === './accountDetails.json'
   : realRead(p, ...rest);
 const realLoad = Module._load;
 Module._load = function (request, ...rest) {
+  // staged into this dir only at terraform build time
+  if (request === './catalog_core') return { amiNameFor: () => 'stub-ami' };
+  if (request === './catalog_store') return { getCatalog: async () => null };
   if (request === 'aws-sdk') return new Proxy({}, { get: () => function () {} });
   return realLoad.call(this, request, ...rest);
 };
