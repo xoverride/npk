@@ -32,7 +32,7 @@ function fakeEc2Factory(calls) {
 function fakeStore(initial) {
   const s = { value: initial, puts: [] };
   s.getCatalog = async () => s.value;
-  s.putCatalog = async (c) => { s.puts.push(c); s.value = { ...c, lastRefreshed: 1000 }; };
+  s.putCatalog = async (c) => { s.puts.push(c); s.value = { ...c, lastRefreshed: 1000 }; return s.value; };
   return s;
 }
 
@@ -90,8 +90,77 @@ test('handler honors ?force=1', async () => {
   assert.ok(calls.length > 0);
 });
 
-test('handler returns 500 on failure', async () => {
+test('handler returns 500 on failure', async (t) => {
+  t.mock.method(console, 'error', () => {});
   const store = { getCatalog: async () => { throw new Error('boom'); }, putCatalog: async () => {} };
   const res = await handler({}, { store, ec2Factory: fakeEc2Factory([]), regions });
   assert.equal(res.statusCode, 500);
 });
+
+test('refreshIfStale returns stored value including lastRefreshed on build', async () => {
+  const store = fakeStore(null);
+  const cat = await refreshIfStale({ ec2Factory: fakeEc2Factory([]), store, regions });
+  assert.equal(cat.lastRefreshed, 1000);
+});
+
+test('build skips a failing region and uses the good one', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const good = fakeEc2Factory([]);
+  const ec2Factory = (r) => (r === 'bad-1' ? {
+    describeInstanceTypes: () => ({ promise: async () => { throw new Error('throttled'); } }),
+    describeInstanceTypeOfferings: () => ({ promise: async () => ({ InstanceTypeOfferings: [] }) }),
+  } : good(r));
+  const store = fakeStore(null);
+  const cat = await refreshIfStale({ ec2Factory, store, regions: ['bad-1', 'us-east-1'] });
+  assert.ok(cat.families['NVIDIA A10G']);
+  assert.ok(cat.regions['us-east-1']);
+  assert.equal(cat.regions['bad-1'], undefined);
+});
+
+test('stale cache is served when the rebuild throws', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const stale = { schemaVersion: 1, families: { x: {} }, regions: {}, lastRefreshed: 1 };
+  const store = fakeStore(stale);
+  const ec2Factory = () => { throw new Error('ec2 down'); };
+  const cat = await refreshIfStale({ ttlSeconds: 100, ec2Factory, store, regions, now: 5000 });
+  assert.equal(cat, stale);
+  assert.equal(store.puts.length, 0);
+});
+
+test('build failure with no cache propagates', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const ec2Factory = () => { throw new Error('ec2 down'); };
+  await assert.rejects(refreshIfStale({ ec2Factory, store: fakeStore(null), regions }));
+});
+
+test('empty region list throws (no cache) and falls back to stale cache', async () => {
+  await assert.rejects(refreshIfStale({ ec2Factory: fakeEc2Factory([]), store: fakeStore(null), regions: [] }), /No regions/);
+  const stale = { schemaVersion: 1, families: {}, regions: {}, lastRefreshed: 1 };
+  const prev = console.error;
+  console.error = () => {};
+  try {
+    const cat = await refreshIfStale({ ttlSeconds: 1, ec2Factory: fakeEc2Factory([]), store: fakeStore(stale), regions: [], now: 9999 });
+    assert.equal(cat, stale);
+  } finally {
+    console.error = prev;
+  }
+});
+
+test('handler catalogTtl unset or NaN falls back to 86400', async () => {
+  const saved = process.env.catalogTtl;
+  try {
+    for (const v of [undefined, 'abc']) {
+      if (v === undefined) delete process.env.catalogTtl; else process.env.catalogTtl = v;
+      // 50000s old: fresh under 86400, stale under any tiny/NaN-derived ttl
+      const lastRefreshed = Math.floor(Date.now() / 1000) - 50000;
+      const store = fakeStore({ schemaVersion: 1, families: { x: {} }, regions: {}, lastRefreshed });
+      const calls = [];
+      const res = await handler({}, { store, ec2Factory: fakeEc2Factory(calls), regions });
+      assert.equal(res.statusCode, 200);
+      assert.equal(calls.length, 0, `no rebuild for catalogTtl=${v}`);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.catalogTtl; else process.env.catalogTtl = saved;
+  }
+});
+

@@ -45,14 +45,27 @@ async function describeAllOfferings(ec2) {
 }
 
 async function build({ ec2Factory, regions }) {
+  if (!regions || regions.length === 0) {
+    throw new Error('No regions configured (useRegions is empty)');
+  }
   const typesByRegion = {};
   const offeringsByRegion = {};
-  await Promise.all(regions.map(async (region) => {
+  const results = await Promise.allSettled(regions.map(async (region) => {
     const ec2 = ec2Factory(region);
     const [types, offerings] = await Promise.all([describeAllTypes(ec2), describeAllOfferings(ec2)]);
     typesByRegion[region] = types;
     offeringsByRegion[region] = offerings;
   }));
+  let failed = 0;
+  results.forEach((r, i) => {
+    if (r.status === 'rejected') {
+      failed++;
+      console.error(`catalog: skipping region ${regions[i]}`, r.reason);
+    }
+  });
+  if (failed === regions.length) {
+    throw new Error('Catalog build failed: every region failed');
+  }
   return materialize(typesByRegion, offeringsByRegion);
 }
 
@@ -67,9 +80,14 @@ async function refreshIfStale({
   const cached = await store.getCatalog();
   if (cached && !force && !isStale(cached.lastRefreshed, ttlSeconds, now)) return cached;
 
-  const catalog = await build({ ec2Factory, regions });
-  await store.putCatalog(catalog);
-  return catalog;
+  try {
+    const catalog = await build({ ec2Factory, regions });
+    return await store.putCatalog(catalog);
+  } catch (err) {
+    if (!cached) throw err;
+    console.error('catalog: refresh failed, serving stale cache', err);
+    return cached;
+  }
 }
 
 async function handler(event, deps = {}) {
