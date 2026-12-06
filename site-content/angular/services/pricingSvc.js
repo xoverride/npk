@@ -27,8 +27,21 @@ angular
 
 				const p = new Promise((resolve, reject) => {
 					$.ajax(cognitoSvc.signAPIRequest(params)).done((data) => {
+						// Body may arrive as a string if the Content-Type isn't application/json.
+						if (typeof data !== 'object' || data === null) {
+							try {
+								data = JSON.parse(data);
+							} catch (e) {
+								return reject(e);
+							}
+						}
+
+						if (!data || !data.families) {
+							return reject(new Error('catalog response missing families'));
+						}
+
 						svc.families = data.families;
-						svc.regions = data.regions;
+						svc.regions = data.regions || {};
 						svc.catalogLoaded = true;
 						resolve(data);
 					}).fail((err) => {

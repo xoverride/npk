@@ -107,6 +107,7 @@ test('handler returns 200 with catalog json on empty cache (build-through)', asy
   const store = fakeStore(null);
   const res = await handler({ queryStringParameters: null }, { store, ec2Factory: fakeEc2Factory([]), regions });
   assert.equal(res.statusCode, 200);
+  assert.equal(res.headers['Content-Type'], 'application/json');
   assert.ok(Object.keys(JSON.parse(res.body).families).length > 0);
 });
 

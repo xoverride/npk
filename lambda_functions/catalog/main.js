@@ -105,10 +105,10 @@ async function handler(event, deps = {}) {
       store: deps.store || defaultStore(),
       regions: deps.regions || configuredRegions(),
     });
-    return { statusCode: 200, body: JSON.stringify(catalog) };
+    return { statusCode: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(catalog) };
   } catch (err) {
     console.error('catalog handler failed', err);
-    return { statusCode: 500, body: JSON.stringify({ msg: 'Failed to load catalog' }) };
+    return { statusCode: 500, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ msg: 'Failed to load catalog' }) };
   }
 }
 
