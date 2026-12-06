@@ -82,6 +82,25 @@ local regionKeys = std.objectFields(settings.regions);
   		deployment: {},
   		root: {
   			children: [{
+  				pathPart: "catalog",
+  				methods: {
+  					GET: {
+  						lambdaIntegration: "catalog",
+  						parameters: {
+  							authorization: "AWS_IAM"
+  						}
+  					},
+  					OPTIONS: {
+  						optionsIntegration: true,
+  						parameters: {
+	  						authorization: "NONE",
+	  						request_parameters: {
+								"method.request.path.proxy": true
+							}
+						}
+  					}
+  				}
+  			}, {
   				pathPart: "userproxy",
   				methods: {
   					OPTIONS: {
@@ -474,6 +493,37 @@ local regionKeys = std.objectFields(settings.regions);
 			}
 		}
 	},
+	'lambda-catalog.tf.json': lambda.lambda_function("catalog", {
+		handler: "main.handler",
+		timeout: 120,
+		memory_size: 512,
+
+		environment: {
+			variables: {
+				catalogTable: "${aws_dynamodb_table.gpu_catalog.name}",
+				catalogTtl: "86400",
+				useRegions: std.manifestJsonEx(regionKeys, "")
+			}
+		}
+	}, {
+		statement: [{
+			sid: "ec2",
+			actions: [
+				"ec2:DescribeInstanceTypes",
+				"ec2:DescribeInstanceTypeOfferings"
+			],
+			resources: ["*"]
+		},{
+			sid: "ddbCatalog",
+			actions: [
+				"dynamodb:GetItem",
+				"dynamodb:PutItem"
+			],
+			resources: [
+				"${aws_dynamodb_table.gpu_catalog.arn}"
+			]
+		}]
+	}),
 	'lambda-create_campaign.tf.json': lambda.lambda_function("create_campaign", {
 		handler: "main.main",
 		timeout: 20,
@@ -534,6 +584,20 @@ local regionKeys = std.objectFields(settings.regions);
 			],
 			resources: [
 				"${aws_dynamodb_table.campaigns.arn}"
+			]
+		},{
+			sid: "catalogEc2",
+			actions: [
+				"ec2:DescribeInstanceTypeOfferings"
+			],
+			resources: ["*"]
+		},{
+			sid: "catalogDdb",
+			actions: [
+				"dynamodb:GetItem"
+			],
+			resources: [
+				"${aws_dynamodb_table.gpu_catalog.arn}"
 			]
 		},{
 			sid: "adminGetUser",
@@ -661,6 +725,20 @@ local regionKeys = std.objectFields(settings.regions);
 			],
 			resources: [
 				"${aws_dynamodb_table.campaigns.arn}"
+			]
+		},{
+			sid: "catalogEc2",
+			actions: [
+				"ec2:DescribeInstanceTypeOfferings"
+			],
+			resources: ["*"]
+		},{
+			sid: "catalogDdb",
+			actions: [
+				"dynamodb:GetItem"
+			],
+			resources: [
+				"${aws_dynamodb_table.gpu_catalog.arn}"
 			]
 		},{
 			sid: "passrole",
