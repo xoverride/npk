@@ -40,7 +40,7 @@
                 </tr>
               </thead>
               <tbody on-finish-render>
-                <tr class="text-white border border-white" ng-repeat="instanceType in families[gpu].instances | toArray | orderBy: '[1]'">
+                <tr class="text-white border border-white" ng-repeat="instanceType in families[gpu].instances | toArray | orderBy: 'vcpu'">
                   <td ng-if="$first" class="text-center border border-white p-3" style="line-height: 0.8; font-variant: small-caps;" rowspan="10">
                     <b>{{ gpu }}</b>
                     <br><br>
@@ -53,18 +53,18 @@
                   <td class="text-center p-2" style="line-height: 1.3;">
                     <b>{{ instanceType._id }}</b>
                     <br>
-                    <small>GPUs: {{ instanceType[0] }}; vCPUs: {{ instanceType[1] }}</small>
+                    <small>GPUs: {{ instanceType.gpuCount }}; vCPUs: {{ instanceType.vcpu }}</small>
                     <br>
                   </td>
                   <td class="border border-white p-2 text-center" ng-repeat="(region, azs) in all_regions">
                     <div ng-if="familyregions[gpu][region] && !quotas[region][families[gpu].quotaCode]" class="text-danger" style="line-height: 1;">
                       <small>Quota is zero</small>
                     </div>
-                    <div ng-if="familyregions[gpu][region] && quotas[region][families[gpu].quotaCode] > 0 && quotas[region][families[gpu].quotaCode] < instanceType[1]" class="text-warning" style="line-height: 1;">
+                    <div ng-if="familyregions[gpu][region] && quotas[region][families[gpu].quotaCode] > 0 && quotas[region][families[gpu].quotaCode] < instanceType.vcpu" class="text-warning" style="line-height: 1;">
                       <small>Insufficient quota</small>
                     </div>
-                    <div ng-if="familyregions[gpu][region] && quotas[region][families[gpu].quotaCode] >= instanceType[1]" class="text-warning" style="line-height: 1;">
-                      <div class="btn btn-success">{{ (quotas[region][families[gpu].quotaCode] / instanceType[1]).toString().split('.')[0] }} Instances</div>
+                    <div ng-if="familyregions[gpu][region] && quotas[region][families[gpu].quotaCode] >= instanceType.vcpu" class="text-warning" style="line-height: 1;">
+                      <div class="btn btn-success">{{ (quotas[region][families[gpu].quotaCode] / instanceType.vcpu).toString().split('.')[0] }} Instances</div>
                     </div>
                     <div ng-if="!familyregions[gpu][region]" class="text-secondary" style="line-height: 1;">
                       <small>Not supported<br>by this region</small>

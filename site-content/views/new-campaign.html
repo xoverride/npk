@@ -64,6 +64,10 @@
                         <button class="btn btn-sm" ng-class="familySortOrder == 'cost' ? 'btn-secondary' : 'btn-outline-secondary'" ng-click="setFamilySortOrder('cost')">Cheapest</button>
                         <button class="btn btn-sm" ng-class="familySortOrder == 'performance' ? 'btn-secondary' : 'btn-outline-secondary'" ng-click="setFamilySortOrder('performance')">Fastest</button>
                       </div>
+                      <button class="btn btn-sm btn-outline-secondary mt-1 ml-1" ng-click="refreshCatalog()" ng-disabled="catalogRefreshing || settingOptions">
+                        <i class="icon-refresh"></i>
+                        <span ng-hide="catalogRefreshing">Refresh catalog</span><span ng-show="catalogRefreshing">Refreshing...</span>
+                      </button>
                     </div>
                     <div class="bg-dark text-center" ng-hide="pricesLoaded">
                       <img height="50px" width="50px" src="assets/images/loading.gif">
@@ -152,7 +156,7 @@
                     <div class="card-body bg-dark p-2">
                       <button ng-repeat="instance in selectedRegion.instances" class="btn btn-sm waves-effect waves-light m-1 border border-sm pl-5 pr-5 pt-2" ng-class="selectedInstance == instance ? 'btn-success' : 'btn-outline-success'" ng-click="selectInstance(instance)">
                         <font style="font-size: 16px;">{{ instance.instanceType }}</font><br />
-                        {{ pricingSvc.gpuSpeeds[selectedFamily.gpu][hashType] * families[selectedFamily.gpu].instances[instance.instanceType][0] | toHs }}<br />
+                        {{ pricingSvc.gpuSpeeds[selectedFamily.gpu][hashType] * families[selectedFamily.gpu].instances[instance.instanceType].gpuCount | toHs }}<br />
                         ${{ instance.price | number:2 }} /Hr<br />
                         Limit: {{ instance.limit }}<br />
                       </button>

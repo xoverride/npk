@@ -697,7 +697,7 @@ angular
 
       });
    }])
-  .controller('campaignCtrl', ['$scope', '$routeParams', '$timeout', 'pricingSvc', 'DICTIONARY_BUCKET', 'USERDATA_BUCKET', 'APIGATEWAY_URL', 'QUOTAS', 'FAMILIES', 'FAMILYREGIONS', function($scope, $routeParams, $timeout, pricingSvc, DICTIONARY_BUCKET, USERDATA_BUCKET, APIGATEWAY_URL, QUOTAS, FAMILIES, FAMILYREGIONS) {
+  .controller('campaignCtrl', ['$scope', '$routeParams', '$timeout', 'pricingSvc', 'DICTIONARY_BUCKET', 'USERDATA_BUCKET', 'APIGATEWAY_URL', 'QUOTAS', 'FAMILYREGIONS', function($scope, $routeParams, $timeout, pricingSvc, DICTIONARY_BUCKET, USERDATA_BUCKET, APIGATEWAY_URL, QUOTAS, FAMILYREGIONS) {
 
     $scope.pricingSvc = pricingSvc;
     pricingSvc.gpuSpeeds = pricingSvc.gpuWordlistSpeeds;
@@ -732,7 +732,7 @@ angular
 
     $scope.instanceOptions = [];
 
-    $scope.families = FAMILIES;
+    $scope.families = pricingSvc.families;
     $scope.familyRegions = FAMILYREGIONS;
 
     // $scope.instances = {};
@@ -774,7 +774,18 @@ angular
       $scope.settingOptions = true;
       $scope.instanceOptions = [];
 
-      await Promise.all(Object.keys(FAMILIES).map(async (gpu) => {
+      try {
+        await pricingSvc.loadCatalog();
+      } catch (err) {
+        console.error('Unable to load GPU catalog', err);
+        $scope.settingOptions = false;
+        return false;
+      }
+
+      $scope.families = pricingSvc.families;
+      $scope.$applyAsync();
+
+      await Promise.all(Object.keys(pricingSvc.families).map(async (gpu) => {
 
         pricingSvc.getFamilySpotPriceHistory(gpu).then((data) => {
 
@@ -808,6 +819,32 @@ angular
       }));
 
       $scope.settingOptions = false;
+    };
+
+    $scope.catalogRefreshing = false;
+
+    $scope.refreshCatalog = async function() {
+      if ($scope.catalogRefreshing) {
+        return false;
+      }
+
+      $scope.catalogRefreshing = true;
+      $scope.pricesLoaded = false;
+
+      try {
+        await pricingSvc.loadCatalog(true);
+        $scope.families = pricingSvc.families;
+      } catch (err) {
+        console.error('Unable to refresh GPU catalog', err);
+      }
+
+      $scope.catalogRefreshing = false;
+      $scope.$applyAsync();
+
+      // Re-run the picker with the refreshed catalog (no-op if one is in flight).
+      await $scope.getInstanceOptions();
+      $scope.pricesLoaded = true;
+      $scope.$applyAsync();
     };
 
     $scope.pricesLoaded = false;
@@ -941,7 +978,7 @@ angular
       $scope.updateWordlistAttack();
 
       if ($scope.selectedInstance != "none" && !!$scope.selectedInstance) {
-        $scope.maskDuration = Math.floor($scope.maskKeyspace / (pricingSvc.gpuSpeeds?.[$scope.selectedFamily.gpu]?.[$scope.hashType] || 1) / FAMILIES[$scope.selectedFamily.gpu].instances[$scope.selectedInstance.instanceType][0])
+        $scope.maskDuration = Math.floor($scope.maskKeyspace / (pricingSvc.gpuSpeeds?.[$scope.selectedFamily.gpu]?.[$scope.hashType] || 1) / pricingSvc.families[$scope.selectedFamily.gpu].instances[$scope.selectedInstance.instanceType].gpuCount)
       }
 
       $scope.updateTotalKeyspace();
@@ -996,7 +1033,7 @@ angular
         $scope.wordlistAttackStats.total.keyspace = $scope.wordlistAttackStats.wordlist.lines * $scope.wordlistAttackStats.rules.keyspace;
         $scope.wordlistAttackStats.total.size = $scope.wordlistAttackStats.wordlist.size + $scope.wordlistAttackStats.rules.size;
 
-        $scope.wordlistAttackStats.total.requiredDuration = Math.floor($scope.wordlistAttackStats.total.keyspace / (pricingSvc.gpuSpeeds?.[$scope.selectedFamily.gpu]?.[$scope.hashType] || 1) / FAMILIES[$scope.selectedFamily.gpu].instances[$scope.selectedInstance.instanceType][0])
+        $scope.wordlistAttackStats.total.requiredDuration = Math.floor($scope.wordlistAttackStats.total.keyspace / (pricingSvc.gpuSpeeds?.[$scope.selectedFamily.gpu]?.[$scope.hashType] || 1) / pricingSvc.families[$scope.selectedFamily.gpu].instances[$scope.selectedInstance.instanceType].gpuCount)
 
         $scope.$evalAsync();
       });
@@ -1026,7 +1063,7 @@ angular
       if (!!$scope.selectedInstance) {
 
         $scope.totalKeyspace = (($scope.use_mask) ? $scope.maskKeyspace : 1) * (($scope.use_wordlist) ? $scope.wordlistAttackStats.total.keyspace : 1);
-        $scope.totalDuration = $scope.totalKeyspace / (($scope.selectedInstance != "none") ? (FAMILIES[$scope.selectedFamily.gpu].instances[$scope.selectedInstance.instanceType][0] * (pricingSvc.gpuSpeeds[$scope.selectedFamily.gpu][$scope.hashType])) : 1);
+        $scope.totalDuration = $scope.totalKeyspace / (($scope.selectedInstance != "none") ? (pricingSvc.families[$scope.selectedFamily.gpu].instances[$scope.selectedInstance.instanceType].gpuCount * (pricingSvc.gpuSpeeds[$scope.selectedFamily.gpu][$scope.hashType])) : 1);
 
         $scope.updateCoverage();
       }
@@ -1268,7 +1305,7 @@ angular
       }
 
       if ($scope.selectedInstance) {
-        $scope.maskDuration = Math.floor($scope.maskKeyspace / (pricingSvc.gpuSpeeds?.[$scope.selectedFamily.gpu]?.[$scope.hashType] || 1) / FAMILIES[$scope.selectedFamily.gpu].instances[$scope.selectedInstance.instanceType][0])
+        $scope.maskDuration = Math.floor($scope.maskKeyspace / (pricingSvc.gpuSpeeds?.[$scope.selectedFamily.gpu]?.[$scope.hashType] || 1) / pricingSvc.families[$scope.selectedFamily.gpu].instances[$scope.selectedInstance.instanceType].gpuCount)
       }
 
       $scope.mask += value;
@@ -1303,11 +1340,11 @@ angular
         return 0;
       }
 
-      return Object.keys(FAMILIES).reduce((limit, gpu) => {
-        if (!FAMILIES[gpu].instances?.[instanceType]) return limit;
+      return Object.keys(pricingSvc.families).reduce((limit, gpu) => {
+        if (!pricingSvc.families[gpu].instances?.[instanceType]) return limit;
 
-        let cpus = FAMILIES[gpu].instances?.[instanceType][1];
-        let code = FAMILIES[gpu].quotaCode;
+        let cpus = pricingSvc.families[gpu].instances?.[instanceType].vcpu;
+        let code = pricingSvc.families[gpu].quotaCode;
         limit = Object.keys(QUOTAS).reduce((acc, cur) => {
           if (!QUOTAS[cur]?.[code]) return acc;
 
@@ -1827,7 +1864,7 @@ angular
        $scope.onReady();
     });
   }])
-  .controller('cmCtrl', ['$scope', '$routeParams', '$location', '$timeout', '$interval', 'USERDATA_BUCKET', 'pricingSvc', 'FAMILIES', function($scope, $routeParams, $location, $timeout, $interval, USERDATA_BUCKET, pricingSvc, FAMILIES) {
+  .controller('cmCtrl', ['$scope', '$routeParams', '$location', '$timeout', '$interval', 'USERDATA_BUCKET', 'pricingSvc', function($scope, $routeParams, $location, $timeout, $interval, USERDATA_BUCKET, pricingSvc) {
 
     $scope.data = {};
     $scope.campaigns = {};
@@ -1839,19 +1876,30 @@ angular
     $scope.selected_campaign = null;
     $scope.manifest = {};
 
-    $scope.gpus = Object.keys(FAMILIES).reduce((gpus, family) => {
-      const instances = Object.keys(FAMILIES[family].instances).forEach((instance) => {
-        let [gpu, vcpu] = FAMILIES[family].instances[instance];
+    $scope.gpus = {};
 
-        gpus[instance] = {
-          gpu,
-          vcpu,
-          family
-        };
-      });
+    const buildGpus = () => {
+      $scope.gpus = Object.keys(pricingSvc.families).reduce((gpus, family) => {
+        Object.keys(pricingSvc.families[family].instances).forEach((instance) => {
+          const { gpuCount: gpu, vcpu } = pricingSvc.families[family].instances[instance];
 
-      return gpus;
-    }, {});
+          gpus[instance] = {
+            gpu,
+            vcpu,
+            family
+          };
+        });
+
+        return gpus;
+      }, {});
+    };
+
+    pricingSvc.loadCatalog().then(() => {
+      buildGpus();
+      $scope.$applyAsync();
+    }).catch((err) => {
+      console.error('Unable to load GPU catalog', err);
+    });
 
     // Apply the tooltips after campaigns are loaded.
     $scope.$watch('campaigns_loaded', function() {
@@ -2811,13 +2859,20 @@ angular
        
        $scope.onReady();
     });
-  }]).controller('htCtrl', ['$scope', '$timeout', '$routeParams', '$location', 'DICTIONARY_BUCKET', 'QUOTAS', 'FAMILIES', 'FAMILYREGIONS', 'REGIONS', function($scope, $timeout, $routeParams, $location, DICTIONARY_BUCKET, QUOTAS, FAMILIES, FAMILYREGIONS, REGIONS) {
+  }]).controller('htCtrl', ['$scope', '$timeout', '$routeParams', '$location', 'DICTIONARY_BUCKET', 'pricingSvc', 'QUOTAS', 'FAMILYREGIONS', 'REGIONS', function($scope, $timeout, $routeParams, $location, DICTIONARY_BUCKET, pricingSvc, QUOTAS, FAMILYREGIONS, REGIONS) {
 
     $scope.loading = false;
     $scope.quotas = QUOTAS;
-    $scope.families = FAMILIES;
+    $scope.families = pricingSvc.families;
     $scope.familyregions = FAMILYREGIONS;
     $scope.all_regions = REGIONS;
+
+    pricingSvc.loadCatalog().then(() => {
+      $scope.families = pricingSvc.families;
+      $scope.$applyAsync();
+    }).catch((err) => {
+      console.error('Unable to load GPU catalog', err);
+    });
 
     $scope.onReady = function() {
       $scope.$parent.startApp();
