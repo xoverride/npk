@@ -96,8 +96,31 @@ test('one missing file is tolerated; unrelated keys and errors never throw', asy
   const store2 = fakeStore();
   await handler(event('benchmarks/g5.xlarge/potfiles/x.pot'), { s3: fakeS3(FILES), store: store2 });
   assert.equal(store2.speeds.length, 0);
-  await handler(event(), { s3: { getObject: () => { throw new Error('boom'); } }, store: fakeStore() });
+  const store3 = fakeStore();
+  await handler(event(), { s3: { getObject: () => { throw new Error('boom'); } }, store: store3 });
+  assert.equal(store3.speeds.length, 0);
+  assert.equal(store3.statuses.length, 1);
+  assert.equal(store3.statuses[0][0], 'r1');
+  assert.equal(store3.statuses[0][1].state, 'failed');
   await handler({}, {});
+});
+
+test('missing active run: speeds still written, status update skipped, no throw', async () => {
+  const store = fakeStore({ active: null });
+  await handler(event(), { s3: fakeS3(FILES), store, staticReference: () => null });
+  assert.equal(store.speeds.length, 1);
+  assert.equal(store.statuses.length, 0);
+});
+
+test('failure isolation: a garbage result for one type leaves other types speeds intact', async () => {
+  const store = fakeStore({ active: { runId: 'r1', types: ['g5.xlarge', 'g5.2xlarge'] } });
+  const prior = { mask: { '0': 1e10 }, wordlist: {}, benchmarkedAt: 1, hashcatVersion: '7.0.0' };
+  store.speeds.push(['g5.12xlarge', prior]);
+  const s3 = fakeS3({ 'benchmarks/g5.xlarge/benchmark-results.txt': 'garbage' });
+  await handler(event(), { s3, store, staticReference: () => null });
+  assert.equal(store.speeds.length, 1);
+  assert.deepEqual(store.speeds[0], ['g5.12xlarge', prior]);
+  assert.equal(store.statuses.at(-1)[1].state, 'failed');
 });
 
 test('URL-encoded key is decoded to the instanceType', async () => {
