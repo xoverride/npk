@@ -151,6 +151,7 @@ fi
 log_perf "Driver and Package Installation" "DONE"
 
 log_perf "7-Zip Binary Download" "START"
+# NOTE: 7-Zip tool is bootstrapped from the official ip7z GitHub release (same as userdata.tpl / the compute node), with a p7zip yum fallback. This is an accepted tool-bootstrap exception to the S3-only input rule; benchmark DATA inputs (hashstash/rockyou/rules) remain S3-only.
 if ! command -v 7z &> /dev/null; then
 	if [[ $(uname -m) == "aarch64" ]]; then
 		SZ_ARCH=arm64
@@ -245,7 +246,7 @@ sync
 sleep 3
 
 log_perf "Final S3 Sync" "START"
-aws --region $USERDATAREGION s3 sync /potfiles/ s3://$USERDATA/$ManifestPath/potfiles/ --exclude "*.log" --include "*$${INSTANCEID}*" --include "*benchmark-results*"
+aws --region $USERDATAREGION s3 sync /potfiles/ s3://$USERDATA/$ManifestPath/potfiles/ --exclude "*.log" --include "*$${INSTANCEID}*" --include "*benchmark-results*" || true
 log_perf "Final S3 Sync" "DONE"
 
 log_perf "Node Complete" "DONE"
