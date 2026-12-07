@@ -18,7 +18,10 @@ function configuredRegions() {
 }
 
 // Cheap server-side pre-narrowing; the GPU gate itself stays client-side in materialize.
-const GPU_FAMILY_FILTER = [{ Name: 'instance-type', Values: ['g*', 'p*', 'vt*'] }];
+// Only g* and p* families: these are the GPU types create_campaign's quota map handles.
+// (vt* are video-transcoding FPGA accelerators, not hashcat GPUs — excluded so the
+// catalog never surfaces a type create_campaign would reject.)
+const GPU_FAMILY_FILTER = [{ Name: 'instance-type', Values: ['g*', 'p*'] }];
 
 async function describeAllTypes(ec2) {
   const items = [];

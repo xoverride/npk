@@ -180,7 +180,7 @@ async function getAZsWithQuota() {
 
 		do {
 			const page = await ec2.describeInstanceTypes({
-				Filters: [{ Name: 'instance-type', Values: ['g*', 'p*', 'vt*'] }],
+				Filters: [{ Name: 'instance-type', Values: ['g*', 'p*'] }],
 				NextToken
 			}).promise();
 

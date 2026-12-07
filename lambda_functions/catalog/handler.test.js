@@ -57,7 +57,7 @@ test('build sends the GPU-family instance-type filter on every page of both desc
     }),
   });
   await refreshIfStale({ ttlSeconds: 100, ec2Factory, store: fakeStore(null), regions });
-  const expected = [{ Name: 'instance-type', Values: ['g*', 'p*', 'vt*'] }];
+  const expected = [{ Name: 'instance-type', Values: ['g*', 'p*'] }];
   for (const op of ['types', 'offerings']) {
     const opCalls = calls.filter((c) => c.op === op);
     assert.equal(opCalls.length, 2, `${op} paginated twice`);
