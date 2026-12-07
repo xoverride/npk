@@ -65,7 +65,31 @@ function materialize(describeTypesByRegion, offeringsByRegion) {
   return { schemaVersion: 1, families, regions };
 }
 
+// Pure: returns a new catalog with speedsByType[instanceType] attached at
+// families[owner].speeds[instanceType]. Types with no owning family are dropped.
+function mergeSpeeds(catalog, speedsByType) {
+  const familyOf = {};
+  for (const [key, fam] of Object.entries(catalog.families || {})) {
+    for (const type of Object.keys((fam && fam.instances) || {})) familyOf[type] = key;
+  }
+
+  const families = {};
+  for (const [key, fam] of Object.entries(catalog.families || {})) {
+    families[key] = Object.assign({}, fam);
+  }
+
+  for (const [type, speeds] of Object.entries(speedsByType || {})) {
+    const key = familyOf[type];
+    if (!key) continue;
+    const prior = (catalog.families[key] && catalog.families[key].speeds) || {};
+    families[key].speeds = Object.assign({}, prior, families[key].speeds, { [type]: speeds });
+  }
+
+  return Object.assign({}, catalog, { families });
+}
+
 module.exports = {
+  mergeSpeeds,
   quotaCodeFor,
   amiNameFor,
   familyKeyFor,

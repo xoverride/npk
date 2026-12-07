@@ -50,3 +50,19 @@ t.test('materialize keeps a never-seen NVIDIA x86 type', () => {
   const out = c.materialize(types, offerings);
   assert.equal(out.families['NVIDIA B40'].instances['g9.xlarge'].vcpu, 8);
 });
+
+t.test('mergeSpeeds attaches per-instance speeds to the owning family', () => {
+  const catalog = { schemaVersion: 1, families: {
+    'NVIDIA A10G': { gpu: 'A10G', instances: { 'g5.xlarge': { gpuCount: 1, vcpu: 4 } } },
+  }, regions: {} };
+  const speedsByType = { 'g5.xlarge': { mask: { '0': 6.27e10 }, wordlist: { '0': 1.9e10 }, benchmarkedAt: 1000, hashcatVersion: '7.0.0' } };
+  const out = c.mergeSpeeds(catalog, speedsByType);
+  assert.deepEqual(out.families['NVIDIA A10G'].speeds['g5.xlarge'].mask['0'], 6.27e10);
+  assert.equal(catalog.families['NVIDIA A10G'].speeds, undefined);
+});
+
+t.test('mergeSpeeds ignores a speeds item whose instance type is absent from the catalog', () => {
+  const catalog = { schemaVersion: 1, families: { 'NVIDIA A10G': { instances: { 'g5.xlarge': { gpuCount: 1, vcpu: 4 } } } }, regions: {} };
+  const out = c.mergeSpeeds(catalog, { 'p4d.24xlarge': { mask: { '0': 1 } } });
+  assert.equal(out.families['NVIDIA A10G'].speeds, undefined);
+});
