@@ -23,6 +23,8 @@ function parseChunks(text, separator, skipDashLine) {
 
     const speeds = [];
     for (const line of lines) {
+      // Never let the multi-device total (Speed.#*) into the average, whatever its format.
+      if (/^\s*Speed\.#\*/.test(line)) continue;
       const m = SPEED_RE.exec(line);
       if (!m) continue;
       const mult = UNIT[m[2]];
@@ -43,19 +45,19 @@ function parseWordlist(text) {
   return parseChunks(text, 'Hash.Mode........: ', false);
 }
 
-function toPerGpu(speedMap, gpuCount) {
-  const out = {};
-  for (const k of Object.keys(speedMap)) out[k] = speedMap[k] / gpuCount;
-  return out;
-}
-
-function parseBenchmark(maskText, wordlistText, gpuCount) {
+// NOTE ON PER-GPU: values are NOT divided by gpuCount. The parsers average the
+// per-device Speed.#N lines, and that average is already a per-GPU figure.
+// Evidence: the SPA's static speed tables come from single-GPU runs (e.g. static
+// gpuWordlistSpeeds["Radeon Pro V520"]["0"] = 3800.8 MH/s equals w-g4ad-7.0.0's
+// single-device Speed.#01), and the SPA consumer divides keyspace by gpuCount
+// itself. Dividing here again would double-divide. Do not "fix" this back.
+function parseBenchmark(maskText, wordlistText) {
   const header = /hashcat \(v([\d.]+)\)/.exec(String(maskText));
   return {
-    mask: toPerGpu(parseMask(maskText), gpuCount),
-    wordlist: toPerGpu(parseWordlist(wordlistText), gpuCount),
+    mask: parseMask(maskText),
+    wordlist: parseWordlist(wordlistText),
     hashcatVersion: header ? header[1] : null,
   };
 }
 
-module.exports = { parseMask, parseWordlist, toPerGpu, parseBenchmark };
+module.exports = { parseMask, parseWordlist, parseBenchmark };
