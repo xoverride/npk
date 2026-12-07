@@ -1,0 +1,13 @@
+{
+  "name": "benchmark_launcher",
+  "version": "1.0.0",
+  "description": "NPK hashcat benchmark launcher Lambda",
+  "main": "main.js",
+  "dependencies": {
+    "aws-sdk": "^2"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "MIT"
+}
