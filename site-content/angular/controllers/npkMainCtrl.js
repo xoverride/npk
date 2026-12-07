@@ -2861,7 +2861,7 @@ angular
        
        $scope.onReady();
     });
-  }]).controller('htCtrl', ['$scope', '$timeout', '$routeParams', '$location', 'DICTIONARY_BUCKET', 'pricingSvc', 'QUOTAS', 'FAMILYREGIONS', 'REGIONS', function($scope, $timeout, $routeParams, $location, DICTIONARY_BUCKET, pricingSvc, QUOTAS, FAMILYREGIONS, REGIONS) {
+  }]).controller('htCtrl', ['$scope', '$timeout', '$routeParams', '$location', 'DICTIONARY_BUCKET', 'pricingSvc', 'QUOTAS', 'FAMILYREGIONS', 'REGIONS', 'APIGATEWAY_URL', 'USERDATA_BUCKET', function($scope, $timeout, $routeParams, $location, DICTIONARY_BUCKET, pricingSvc, QUOTAS, FAMILYREGIONS, REGIONS, APIGATEWAY_URL, USERDATA_BUCKET) {
 
     $scope.loading = false;
     $scope.quotas = QUOTAS;
@@ -2869,8 +2869,170 @@ angular
     $scope.familyregions = FAMILYREGIONS;
     $scope.all_regions = REGIONS;
 
+    // ---- Admin-only GPU benchmark control (IAM-gated server side; ng-show is cosmetic) ----
+    $scope.benchmarkTypes = [];
+    $scope.benchmarkRegion = '';
+    $scope.benchmarkConfirming = false;
+    $scope.benchmarkBusy = false;
+    $scope.benchmarkRun = null;
+    $scope.benchmarkError = null;
+    $scope.benchmarkLaunchSummary = null;
+    var benchmarkPollTimer = null;
+    var benchmarkPollActive = false;
+    var BENCHMARK_POLL_MS = 15000;
+    // Terminal states stop polling; unknown states keep polling (bounded by route change).
+    var BENCHMARK_TERMINAL = ['idle', 'failed', 'stale', 'complete', 'completed', 'results-in', 'done'];
+
+    function buildBenchmarkTypes() {
+      var previous = {};
+      $scope.benchmarkTypes.forEach(function(t) { previous[t.type] = t.checked; });
+      var list = [];
+      var fams = pricingSvc.families || {};
+      Object.keys(fams).forEach(function(familyKey) {
+        var fam = fams[familyKey] || {};
+        Object.keys(fam.instances || {}).forEach(function(instanceType) {
+          var hasSpeeds = !!(fam.speeds && fam.speeds[instanceType]);
+          list.push({
+            type: instanceType,
+            familyKey: familyKey,
+            hasSpeeds: hasSpeeds,
+            checked: previous.hasOwnProperty(instanceType) ? previous[instanceType] : !hasSpeeds
+          });
+        });
+      });
+      $scope.benchmarkTypes = list;
+    }
+
+    function benchmarkErrorText(data) {
+      var msg = (data && data.responseText) || (data && data.statusText) || 'Request failed';
+      try {
+        var parsed = JSON.parse(msg);
+        msg = (typeof parsed === 'string') ? parsed : (parsed.message || parsed.error || JSON.stringify(parsed));
+      } catch (e) {}
+      return msg;
+    }
+
+    function signedBenchmarkCall(method, path, bodyObj) {
+      var params = {
+        method: method,
+        url: 'https://' + APIGATEWAY_URL + path,
+        headers: {}
+      };
+      if (bodyObj !== undefined) {
+        params.body = JSON.stringify(bodyObj);
+      }
+      return $.ajax($scope.$parent.cognitoSvc.signAPIRequest(params));
+    }
+
+    $scope.selectedBenchmarkTypes = function() {
+      return $scope.benchmarkTypes.filter(function(t) { return t.checked; }).map(function(t) { return t.type; });
+    };
+
+    $scope.benchmarkLogUrl = function() {
+      var prefix = ($scope.benchmarkRun && $scope.benchmarkRun.logPrefix) || 'benchmarks/';
+      return 'https://s3.console.aws.amazon.com/s3/buckets/' + USERDATA_BUCKET.name + '?prefix=' + encodeURIComponent(prefix);
+    };
+
+    $scope.benchmarkBadgeClass = function() {
+      var state = $scope.benchmarkRun && $scope.benchmarkRun.state;
+      if (state === 'failed' || state === 'stale') { return 'badge-danger'; }
+      if (state === 'launched') { return 'badge-warning'; }
+      if (state === 'idle') { return 'badge-secondary'; }
+      if (BENCHMARK_TERMINAL.indexOf(state) !== -1) { return 'badge-success'; }
+      return 'badge-info';
+    };
+
+    $scope.confirmBenchmark = function() {
+      $scope.benchmarkError = null;
+      $scope.benchmarkLaunchSummary = null;
+      if ($scope.selectedBenchmarkTypes().length === 0) {
+        $scope.benchmarkError = 'Select at least one instance type to benchmark.';
+        $scope.benchmarkConfirming = false;
+        return;
+      }
+      $scope.benchmarkConfirming = true;
+    };
+
+    $scope.cancelBenchmark = function() {
+      $scope.benchmarkConfirming = false;
+    };
+
+    function stopBenchmarkPolling() {
+      benchmarkPollActive = false;
+      if (benchmarkPollTimer) {
+        $timeout.cancel(benchmarkPollTimer);
+        benchmarkPollTimer = null;
+      }
+    }
+
+    function scheduleBenchmarkPoll() {
+      if (!benchmarkPollActive) { return; }
+      benchmarkPollTimer = $timeout(function() {
+        benchmarkPollTimer = null;
+        if (!benchmarkPollActive) { return; }
+        $scope.refreshBenchmarkStatus(true);
+      }, BENCHMARK_POLL_MS);
+    }
+
+    $scope.refreshBenchmarkStatus = function(continuePolling) {
+      signedBenchmarkCall('GET', '/v1/benchmark/status').done(function(data) {
+        if (typeof data === 'string') {
+          try { data = JSON.parse(data); } catch (e) { data = { state: data }; }
+        }
+        $scope.benchmarkRun = data;
+        if (continuePolling && BENCHMARK_TERMINAL.indexOf(data && data.state) === -1) {
+          scheduleBenchmarkPoll();
+        } else {
+          stopBenchmarkPolling();
+        }
+        $scope.$applyAsync();
+      }).fail(function(data) {
+        $scope.benchmarkError = benchmarkErrorText(data);
+        stopBenchmarkPolling();
+        $scope.$applyAsync();
+      });
+    };
+
+    $scope.launchBenchmark = function() {
+      var types = $scope.selectedBenchmarkTypes();
+      if (types.length === 0) {
+        $scope.benchmarkError = 'Select at least one instance type to benchmark.';
+        $scope.benchmarkConfirming = false;
+        return;
+      }
+      var body = { types: types };
+      if ($scope.benchmarkRegion) { body.region = $scope.benchmarkRegion; }
+
+      $scope.benchmarkBusy = true;
+      $scope.benchmarkError = null;
+      signedBenchmarkCall('POST', '/v1/benchmark', body).done(function(data) {
+        if (typeof data === 'string') {
+          try { data = JSON.parse(data); } catch (e) { data = {}; }
+        }
+        $scope.benchmarkBusy = false;
+        $scope.benchmarkConfirming = false;
+        $scope.benchmarkLaunchSummary = data;
+        $scope.benchmarkRun = { state: 'launched', runId: data.runId, types: (data.summary || {}).types, region: (data.summary || {}).region, logPrefix: 'benchmarks/' };
+        benchmarkPollActive = true;
+        scheduleBenchmarkPoll();
+        $scope.$applyAsync();
+      }).fail(function(data) {
+        $scope.benchmarkBusy = false;
+        $scope.benchmarkConfirming = false;
+        $scope.benchmarkError = benchmarkErrorText(data);
+        $scope.$applyAsync();
+      });
+    };
+
+    $scope.$on('$destroy', stopBenchmarkPolling);
+    $scope.$on('$routeChangeStart', stopBenchmarkPolling);
+
     pricingSvc.loadCatalog().then(() => {
       $scope.families = pricingSvc.families;
+      buildBenchmarkTypes();
+      if ($scope.$parent.cognitoSvc && $scope.$parent.cognitoSvc.isAdmin()) {
+        $scope.refreshBenchmarkStatus(true);
+      }
       $scope.$applyAsync();
     }).catch((err) => {
       console.error('Unable to load GPU catalog', err);
