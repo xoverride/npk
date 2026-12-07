@@ -2879,6 +2879,7 @@ angular
     $scope.benchmarkLaunchSummary = null;
     var benchmarkPollTimer = null;
     var benchmarkPollActive = false;
+    var benchmarkLeaving = false; // set on navigation so an in-flight response cannot re-arm polling
     var BENCHMARK_POLL_MS = 15000;
     // Terminal states stop polling; unknown states keep polling (bounded by route change).
     var BENCHMARK_TERMINAL = ['idle', 'failed', 'stale', 'complete', 'completed', 'results-in', 'done'];
@@ -2981,6 +2982,7 @@ angular
         }
         $scope.benchmarkRun = data;
         if (continuePolling && BENCHMARK_TERMINAL.indexOf(data && data.state) === -1) {
+          benchmarkPollActive = !benchmarkLeaving;
           scheduleBenchmarkPoll();
         } else {
           stopBenchmarkPolling();
@@ -3024,8 +3026,8 @@ angular
       });
     };
 
-    $scope.$on('$destroy', stopBenchmarkPolling);
-    $scope.$on('$routeChangeStart', stopBenchmarkPolling);
+    $scope.$on('$destroy', function() { benchmarkLeaving = true; stopBenchmarkPolling(); });
+    $scope.$on('$routeChangeStart', function() { benchmarkLeaving = true; stopBenchmarkPolling(); });
 
     pricingSvc.loadCatalog().then(() => {
       $scope.families = pricingSvc.families;
