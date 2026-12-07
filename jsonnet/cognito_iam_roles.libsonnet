@@ -69,6 +69,18 @@
 		aws_iam_policy_document: {
 			cognito_admins: {
 				statement: [{
+					// Admin-tier only: POST /benchmark launches GPU spot instances (spends
+					// money) and GET /benchmark/status reads that run. Deliberately NOT
+					// granted to cognito_authenticated.
+					sid: "benchmark",
+					actions: [
+						"execute-api:Invoke"
+					],
+					resources: [
+						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark" % apiName,
+						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark/status" % apiName
+					]
+				}, {
 					sid: "adminSettings",
 					actions: [
 						"dynamodb:PutItem",

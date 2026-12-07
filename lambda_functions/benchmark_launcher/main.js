@@ -74,6 +74,9 @@ async function findImage(ec2, amiName, architecture) {
 }
 
 async function handler(event, deps = {}) {
+  // One Lambda serves both routes (the API Gateway helper maps one lambda per integration):
+  // GET /benchmark/status is dispatched to statusHandler here.
+  if (event && event.httpMethod === 'GET') return statusHandler(event, deps);
   const d = resolveDeps(deps);
   const { env } = d;
   const reply = (code, body) => respond(env, event, code, body);
