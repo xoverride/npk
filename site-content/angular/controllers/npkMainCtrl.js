@@ -2931,7 +2931,7 @@ angular
 
     $scope.benchmarkLogUrl = function() {
       var prefix = ($scope.benchmarkRun && $scope.benchmarkRun.logPrefix) || 'benchmarks/';
-      return 'https://s3.console.aws.amazon.com/s3/buckets/' + USERDATA_BUCKET.name + '?prefix=' + encodeURIComponent(prefix);
+      return 'https://s3.console.aws.amazon.com/s3/buckets/' + USERDATA_BUCKET.name + '?prefix=' + encodeURIComponent(prefix) + '&region=' + USERDATA_BUCKET.region;
     };
 
     $scope.benchmarkBadgeClass = function() {
@@ -3050,7 +3050,7 @@ angular
     };
 
     $scope.$on('$routeChangeSuccess', function() {
-       
+       benchmarkLeaving = false; // a cancelled navigation must not leave polling disabled
        $scope.onReady();
     });
   }])

@@ -104,7 +104,7 @@ shutdown -h +350 "benchmark watchdog" || true
 
 log_perf "Environment Setup" "START"
 export USERDATA={{BUCKET}}
-export USERDATAREGION={{REGION}}
+export USERDATAREGION=${userdataRegion}
 export INSTANCE_TYPE={{INSTANCE_TYPE}}
 S3PFX="{{S3_PREFIX}}"
 S3PFX="$${S3PFX%/}"
@@ -129,7 +129,6 @@ AWS_BIN=$(which aws 2>/dev/null || echo "/usr/local/bin/aws")
 if [ ! -x "$AWS_BIN" ]; then
 	echo "[!] WARNING: aws CLI not found at $AWS_BIN - cron sync will fail"
 fi
-echo "* * * * * root $AWS_BIN --region $USERDATAREGION s3 sync s3://$USERDATA/$ManifestPath/potfiles/ /potfiles/ --exclude \"*.log\" --exclude \"*benchmark-results*\"" >> /etc/crontab
 echo "* * * * * root $AWS_BIN --region $USERDATAREGION s3 sync /potfiles/ s3://$USERDATA/$ManifestPath/potfiles/ --exclude \"*\" --include \"*$${INSTANCEID}*\" --include \"*benchmark-results*\"" >> /etc/crontab
 log_perf "Crontab Setup" "DONE"
 
