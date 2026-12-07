@@ -262,6 +262,20 @@
 					resources: [
 						"${aws_api_gateway_deployment.%s.execution_arn}*/userproxy/*" % apiName
 					]
+				}, {
+					// GET /catalog is a root-level route (sibling of /userproxy), so the
+					// /userproxy/* grant above does not cover it. Scope invoke to exactly
+					// the catalog route. The payload is public AWS hardware reference data
+					// (instance types, GPU model/count, vCPU, offered regions) with no
+					// account/user/quota-value/secret data, so every authenticated user
+					// may read it; it is neither admin-tier nor per-user data.
+					sid: "9",
+					actions: [
+						"execute-api:Invoke"
+					],
+					resources: [
+						"${aws_api_gateway_deployment.%s.execution_arn}*/catalog" % apiName
+					]
 				}]
 			}
 		}
