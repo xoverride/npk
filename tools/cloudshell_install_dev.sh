@@ -104,7 +104,7 @@ fi
 
 # Run the deploy:
 cd /aws/mde/npk
-git checkout runtime-gpu-catalog || git checkout -b runtime-gpu-catalog origin/runtime-gpu-catalog
+git checkout checkpoint-resume || git checkout -b checkpoint-resume origin/checkpoint-resume
 git pull
 
 echo
