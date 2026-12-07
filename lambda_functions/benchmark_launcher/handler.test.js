@@ -144,6 +144,19 @@ test('throw during AMI/family resolution does not strand an active run', async (
   assert.equal(ok.statusCode, 200);
 });
 
+test('handler dispatches GET to statusHandler and keeps POST on the launch path', async () => {
+  const m = makeDeps();
+  m.setActive({ runId: 'r7', state: 'launched', types: ['g5.xlarge'], region: 'us-east-1', logPrefix: 'benchmarks/', startedAt: 5 });
+  const get = await handler({ httpMethod: 'GET', headers: {} }, m.deps);
+  assert.equal(get.statusCode, 200);
+  assert.equal(JSON.parse(get.body).runId, 'r7');
+  assert.equal(m.fleets.length, 0);
+  // POST with an invalid body must hit the launch validation, not the status shape.
+  const post = await handler({ httpMethod: 'POST', body: JSON.stringify({}), headers: {} }, m.deps);
+  assert.equal(post.statusCode, 400);
+  assert.match(post.body, /types must be a non-empty array/);
+});
+
 test('statusHandler returns active run state and logPrefix', async () => {
   const m = makeDeps();
   m.setActive({ runId: 'r9', state: 'launched', types: ['g5.xlarge'], region: 'us-east-1', logPrefix: 'benchmarks/', startedAt: 5 });

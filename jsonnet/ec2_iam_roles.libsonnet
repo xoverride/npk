@@ -138,6 +138,15 @@
 					"resources": [
 						"${aws_s3_bucket.logs.arn}/instance-logs/*"
 					]
+				}, {
+					// Benchmark instances upload results here; the S3 trigger feeds the parser.
+					"sid": "8",
+					"actions": [
+						"s3:PutObject"
+					],
+					"resources": [
+						"${aws_s3_bucket.user_data.arn}/benchmarks/*"
+					]
 				}]
 			}
 		}
