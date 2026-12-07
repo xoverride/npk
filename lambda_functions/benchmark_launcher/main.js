@@ -16,6 +16,9 @@ const fs = require('fs');
 
 // Tunable: the WORDLIST sweep is the long pole. Env benchmarkMaxRunSeconds overrides.
 const DEFAULT_MAX_RUN_SECONDS = 6 * 3600;
+// Per-hour SpotPrice cap (USD) on every benchmark fleet; env benchmarkMaxSpotPrice overrides.
+// No clean per-type on-demand price source in the catalog, so one GPU-appropriate ceiling.
+const DEFAULT_MAX_SPOT_PRICE = '50.00';
 const LOG_PREFIX = 'benchmarks/';
 
 function respond(env, event, statusCode, body) {
@@ -128,70 +131,59 @@ async function handler(event, deps = {}) {
     }
   }
 
-  const template = d.readUserdata();
-  const ec2 = d.ec2Factory(region);
-  const subnets = subnetsFor(env, region);
+  // Resolve everything launch needs (arch, AMI, userdata, specs) BEFORE writing the
+  // run record, so a throw here can never strand the active pointer.
+  const maxSpotPrice = String(env.benchmarkMaxSpotPrice || DEFAULT_MAX_SPOT_PRICE);
+  let ec2;
+  const plans = [];
+  try {
+    const template = d.readUserdata();
+    ec2 = d.ec2Factory(region);
+    const subnets = subnetsFor(env, region);
+    for (const type of types) {
+      const architecture = familyFor(catalog, type).architecture || 'x86_64';
+      const image = await findImage(ec2, d.amiNameFor(architecture), architecture);
+      if (!image.ImageId) return reply(500, 'Unable to find a suitable AMI.');
+      plans.push({ type, launchSpecifications: buildSpecs({ type, imageId: image.ImageId, template, subnets, env, region }) });
+    }
+  } catch (e) {
+    console.log('launch preparation failed', e);
+    return reply(500, 'Failed to prepare benchmark launch.');
+  }
+
   const runId = d.newRunId();
   const record = { runId, state: 'launched', types, region, logPrefix: LOG_PREFIX, startedAt: now };
 
   // Write the run record before launching so concurrent requests hit the 409 guard
-  // and results arriving early can find the run. Marked 'failed' if launching fails.
+  // and results arriving early can find the run. Any throw below marks it 'failed'.
   await d.store.putRunStatus(runId, record);
-  const fail = async (msg) => {
-    try { await d.store.putRunStatus(runId, Object.assign({}, record, { state: 'failed', error: msg })); }
-    catch (e) { console.log('failed to mark run failed', e); }
-    return reply(500, msg);
-  };
-
-  for (const type of types) {
-    const architecture = familyFor(catalog, type).architecture || 'x86_64';
-    let image;
-    try {
-      image = await findImage(ec2, d.amiNameFor(architecture), architecture);
-    } catch (e) {
-      console.log('describeImages failed', e);
-      return fail('Failed to retrieve image details.');
+  try {
+    for (const { type, launchSpecifications } of plans) {
+      try {
+        await ec2.requestSpotFleet({
+          SpotFleetRequestConfig: {
+            AllocationStrategy: 'lowestPrice',
+            IamFleetRole: env.iamFleetRole,
+            InstanceInterruptionBehavior: 'terminate',
+            LaunchSpecifications: launchSpecifications,
+            SpotPrice: maxSpotPrice,
+            TargetCapacity: 1,
+            ReplaceUnhealthyInstances: false,
+            TerminateInstancesWithExpiration: true,
+            Type: 'request',
+            ValidFrom: now,
+            ValidUntil: now + maxRun,
+          },
+        }).promise();
+      } catch (e) {
+        console.log(`requestSpotFleet failed for ${type}`, e);
+        throw new Error(`Failed to launch ${type}.`);
+      }
     }
-    if (!image.ImageId) return fail('Unable to find a suitable AMI.');
-
-    const userData = Buffer.from(renderUserdata(template, { type, region, bucket: env.userdata_bucket })).toString('base64');
-    const specTemplate = {
-      ImageId: image.ImageId,
-      KeyName: 'npk-key',
-      InstanceType: type,
-      NetworkInterfaces: [{ DeviceIndex: 0, DeleteOnTermination: true, AssociatePublicIpAddress: true }],
-      IamInstanceProfile: { Arn: env.instanceProfile },
-      TagSpecifications: [{
-        ResourceType: 'instance',
-        Tags: [{ Key: 'ManifestPath', Value: `${LOG_PREFIX}${type}` }, { Key: 'instanceType', Value: type }],
-      }],
-      UserData: userData,
-    };
-    const launchSpecifications = Object.keys(subnets).map((az) => {
-      const spec = JSON.parse(JSON.stringify(specTemplate));
-      spec.NetworkInterfaces[0].SubnetId = subnets[az];
-      return spec;
-    });
-
-    try {
-      await ec2.requestSpotFleet({
-        SpotFleetRequestConfig: {
-          AllocationStrategy: 'lowestPrice',
-          IamFleetRole: env.iamFleetRole,
-          InstanceInterruptionBehavior: 'terminate',
-          LaunchSpecifications: launchSpecifications,
-          TargetCapacity: 1,
-          ReplaceUnhealthyInstances: false,
-          TerminateInstancesWithExpiration: true,
-          Type: 'request',
-          ValidFrom: now,
-          ValidUntil: now + maxRun,
-        },
-      }).promise();
-    } catch (e) {
-      console.log(`requestSpotFleet failed for ${type}`, e);
-      return fail(`Failed to launch ${type}.`);
-    }
+  } catch (e) {
+    try { await d.store.putRunStatus(runId, Object.assign({}, record, { state: 'failed', error: e.message })); }
+    catch (e2) { console.log('failed to mark run failed', e2); }
+    return reply(500, e.message);
   }
 
   return reply(200, { runId, summary: { types, region, count: types.length } });
@@ -204,4 +196,27 @@ async function statusHandler(event, deps = {}) {
   return respond(d.env, event, 200, run);
 }
 
-module.exports = { handler, statusHandler, DEFAULT_MAX_RUN_SECONDS };
+module.exports = { handler, statusHandler, DEFAULT_MAX_RUN_SECONDS, DEFAULT_MAX_SPOT_PRICE };
+
+// One LaunchSpecification per AZ subnet for this instance type.
+function buildSpecs({ type, imageId, template, subnets, env, region }) {
+  const userData = Buffer.from(renderUserdata(template, { type, region, bucket: env.userdata_bucket })).toString('base64');
+  const specTemplate = {
+    ImageId: imageId,
+    KeyName: 'npk-key',
+    InstanceType: type,
+    NetworkInterfaces: [{ DeviceIndex: 0, DeleteOnTermination: true, AssociatePublicIpAddress: true }],
+    IamInstanceProfile: { Arn: env.instanceProfile },
+    TagSpecifications: [{
+      ResourceType: 'instance',
+      Tags: [{ Key: 'ManifestPath', Value: `${LOG_PREFIX}${type}` }, { Key: 'instanceType', Value: type }],
+    }],
+    UserData: userData,
+  };
+  return Object.keys(subnets).map((az) => {
+    const spec = JSON.parse(JSON.stringify(specTemplate));
+    spec.NetworkInterfaces[0].SubnetId = subnets[az];
+    return spec;
+  });
+}
+

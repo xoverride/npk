@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { handler, statusHandler } = require('./main');
+const { handler, statusHandler, DEFAULT_MAX_SPOT_PRICE } = require('./main');
 const { validateInstanceAndRegion } = require('../create_campaign/validate');
 
 const catalog = {
@@ -121,6 +121,27 @@ test('fleet launch failure marks the run failed so it does not block', async () 
   const res = await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
   assert.equal(res.statusCode, 500);
   assert.equal(m.runs.run1.state, 'failed');
+});
+
+test('fleet request carries a SpotPrice cap, env-overridable', async () => {
+  const m = makeDeps();
+  await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
+  assert.equal(m.fleets[0].SpotFleetRequestConfig.SpotPrice, DEFAULT_MAX_SPOT_PRICE);
+  assert.equal(typeof m.fleets[0].SpotFleetRequestConfig.SpotPrice, 'string');
+  const m2 = makeDeps();
+  m2.deps.env.benchmarkMaxSpotPrice = '7.5';
+  await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m2.deps);
+  assert.equal(m2.fleets[0].SpotFleetRequestConfig.SpotPrice, '7.5');
+});
+
+test('throw during AMI/family resolution does not strand an active run', async () => {
+  const m = makeDeps({ amiNameFor: () => { throw new Error('no ami name'); } });
+  const res = await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
+  assert.equal(res.statusCode, 500);
+  assert.equal(m.fleets.length, 0);
+  assert.equal(await m.store.getActiveRun(), null);
+  const ok = await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), makeDeps({ store: m.store }).deps);
+  assert.equal(ok.statusCode, 200);
 });
 
 test('statusHandler returns active run state and logPrefix', async () => {
