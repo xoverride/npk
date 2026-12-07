@@ -3,6 +3,10 @@
 const { materialize, isStale } = require('./catalog_core');
 
 const DEFAULT_TTL_SECONDS = 86400;
+// Minimum spacing between forced (?force=1) rebuilds; a cache younger than this
+// is served even when force is requested, so repeated force=1 cannot stampede
+// the multi-region EC2 build.
+const FORCE_COOLDOWN_SECONDS = 60;
 
 function defaultStore() {
   return require('./catalog_store');
@@ -80,6 +84,11 @@ async function build({ ec2Factory, regions }) {
 async function refreshIfStale({
   force = false,
   ttlSeconds = DEFAULT_TTL_SECONDS,
+  // Even a forced refresh will not rebuild if the cache was refreshed within
+  // this window. GET /catalog?force=1 is reachable by every authenticated user,
+  // so this caps how often anyone can trigger the (multi-region EC2) rebuild,
+  // bounding cost/rate abuse without serving meaningfully stale data.
+  forceCooldownSeconds = FORCE_COOLDOWN_SECONDS,
   ec2Factory = defaultEc2Factory,
   store = defaultStore(),
   regions = configuredRegions(),
@@ -87,6 +96,8 @@ async function refreshIfStale({
 } = {}) {
   const cached = await store.getCatalog();
   if (cached && !force && !isStale(cached.lastRefreshed, ttlSeconds, now)) return cached;
+  // Honor the cooldown on forced refreshes: a very recent cache is served as-is.
+  if (cached && force && !isStale(cached.lastRefreshed, forceCooldownSeconds, now)) return cached;
 
   try {
     const catalog = await build({ ec2Factory, regions });
@@ -128,6 +139,7 @@ async function handler(event, deps = {}) {
     const catalog = await refreshIfStale({
       force: qs.force === '1',
       ttlSeconds: Number(process.env.catalogTtl) || DEFAULT_TTL_SECONDS,
+      forceCooldownSeconds: deps.forceCooldownSeconds,
       ec2Factory: deps.ec2Factory || defaultEc2Factory,
       store: deps.store || defaultStore(),
       regions: deps.regions || configuredRegions(),

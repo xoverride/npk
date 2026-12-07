@@ -94,13 +94,24 @@ test('refreshIfStale rebuilds when stale', async () => {
   assert.ok(calls.length > 0);
 });
 
-test('refreshIfStale rebuilds when force=true even if fresh', async () => {
+test('refreshIfStale rebuilds when force=true bypasses the TTL (cooldown disabled)', async () => {
   const store = fakeStore({ schemaVersion: 1, families: { x: {} }, regions: {}, lastRefreshed: 1000 });
   const calls = [];
-  const cat = await refreshIfStale({ force: true, ttlSeconds: 100, ec2Factory: fakeEc2Factory(calls), store, regions, now: 1010 });
+  // forceCooldownSeconds: 0 isolates the TTL-bypass from the force cooldown.
+  const cat = await refreshIfStale({ force: true, ttlSeconds: 100, forceCooldownSeconds: 0, ec2Factory: fakeEc2Factory(calls), store, regions, now: 1010 });
   assert.ok(calls.length > 0);
   assert.equal(store.puts.length, 1);
   assert.ok(cat.families['NVIDIA A10G']);
+});
+
+test('refreshIfStale force=true within the cooldown serves cache (no rebuild)', async () => {
+  const store = fakeStore({ schemaVersion: 1, families: { x: {} }, regions: {}, lastRefreshed: 1000 });
+  const calls = [];
+  // now=1010 is 10s after lastRefreshed; cooldown 60s blocks the forced rebuild.
+  const cat = await refreshIfStale({ force: true, ttlSeconds: 100, forceCooldownSeconds: 60, ec2Factory: fakeEc2Factory(calls), store, regions, now: 1010 });
+  assert.equal(calls.length, 0);
+  assert.equal(store.puts.length, 0);
+  assert.equal(cat.lastRefreshed, 1000);
 });
 
 test('handler returns 200 with catalog json on empty cache (build-through)', async () => {
@@ -111,10 +122,23 @@ test('handler returns 200 with catalog json on empty cache (build-through)', asy
   assert.ok(Object.keys(JSON.parse(res.body).families).length > 0);
 });
 
-test('handler honors ?force=1', async () => {
+test('handler ?force=1 within the cooldown serves cache without rebuilding', async () => {
+  // Cache refreshed just now; force must NOT stampede a rebuild inside the cooldown.
   const store = fakeStore({ schemaVersion: 1, families: { x: {} }, regions: {}, lastRefreshed: Math.floor(Date.now() / 1000) });
   const calls = [];
   const res = await handler({ queryStringParameters: { force: '1' } }, { store, ec2Factory: fakeEc2Factory(calls), regions });
+  assert.equal(res.statusCode, 200);
+  assert.equal(calls.length, 0);
+});
+
+test('handler ?force=1 rebuilds once the cooldown has elapsed', async () => {
+  // Cache older than the cooldown; force rebuilds.
+  const store = fakeStore({ schemaVersion: 1, families: { x: {} }, regions: {}, lastRefreshed: Math.floor(Date.now() / 1000) - 120 });
+  const calls = [];
+  const res = await handler(
+    { queryStringParameters: { force: '1' } },
+    { store, ec2Factory: fakeEc2Factory(calls), regions, forceCooldownSeconds: 60 }
+  );
   assert.equal(res.statusCode, 200);
   assert.ok(calls.length > 0);
 });
