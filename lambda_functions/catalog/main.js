@@ -98,7 +98,31 @@ async function refreshIfStale({
   }
 }
 
+// Build response headers, echoing the request Origin as Access-Control-Allow-Origin
+// when it is an allowed NPK web origin. The SPA fetches this cross-origin from the
+// CloudFront domain, so the GET response itself must carry the CORS header (the
+// OPTIONS preflight alone is not enough). www_dns_names is the configured web
+// endpoint (host, with or without scheme); localhost is allowed for local dev.
+function corsHeaders(event) {
+  const headers = { 'Content-Type': 'application/json' };
+  const origin = event && event.headers && (event.headers.origin || event.headers.Origin);
+  if (!origin) return headers;
+
+  const www = process.env.www_dns_names || '';
+  const allowedHosts = [www, 'https://localhost', 'localhost']
+    .filter(Boolean)
+    .map((o) => o.replace(/^https?:\/\//, ''));
+  const originHost = origin.replace(/^https?:\/\//, '');
+  if (allowedHosts.indexOf(originHost) !== -1) {
+    headers['Access-Control-Allow-Origin'] = origin;
+  } else {
+    console.log('catalog: origin not in allow-list', origin);
+  }
+  return headers;
+}
+
 async function handler(event, deps = {}) {
+  const headers = corsHeaders(event);
   try {
     const qs = (event && event.queryStringParameters) || {};
     const catalog = await refreshIfStale({
@@ -108,10 +132,10 @@ async function handler(event, deps = {}) {
       store: deps.store || defaultStore(),
       regions: deps.regions || configuredRegions(),
     });
-    return { statusCode: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(catalog) };
+    return { statusCode: 200, headers, body: JSON.stringify(catalog) };
   } catch (err) {
     console.error('catalog handler failed', err);
-    return { statusCode: 500, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ msg: 'Failed to load catalog' }) };
+    return { statusCode: 500, headers, body: JSON.stringify({ msg: 'Failed to load catalog' }) };
   }
 }
 

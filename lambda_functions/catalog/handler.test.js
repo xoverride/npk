@@ -126,6 +126,32 @@ test('handler returns 500 on failure', async (t) => {
   assert.equal(res.statusCode, 500);
 });
 
+test('handler echoes an allowed Origin as Access-Control-Allow-Origin', async () => {
+  process.env.www_dns_names = 'npk.example.com';
+  const store = fakeStore(null);
+  const event = { queryStringParameters: null, headers: { origin: 'https://npk.example.com' } };
+  const res = await handler(event, { store, ec2Factory: fakeEc2Factory([]), regions });
+  assert.equal(res.headers['Access-Control-Allow-Origin'], 'https://npk.example.com');
+  delete process.env.www_dns_names;
+});
+
+test('handler omits CORS header for a disallowed Origin', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  process.env.www_dns_names = 'npk.example.com';
+  const store = fakeStore(null);
+  const event = { queryStringParameters: null, headers: { origin: 'https://evil.example.com' } };
+  const res = await handler(event, { store, ec2Factory: fakeEc2Factory([]), regions });
+  assert.equal(res.headers['Access-Control-Allow-Origin'], undefined);
+  delete process.env.www_dns_names;
+});
+
+test('handler sets no CORS header when there is no Origin (keeps Content-Type)', async () => {
+  const store = fakeStore(null);
+  const res = await handler({ queryStringParameters: null }, { store, ec2Factory: fakeEc2Factory([]), regions });
+  assert.equal(res.headers['Content-Type'], 'application/json');
+  assert.equal(res.headers['Access-Control-Allow-Origin'], undefined);
+});
+
 test('refreshIfStale returns stored value including lastRefreshed on build', async () => {
   const store = fakeStore(null);
   const cat = await refreshIfStale({ ec2Factory: fakeEc2Factory([]), store, regions });

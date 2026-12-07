@@ -502,7 +502,8 @@ local catalogRegions = if std.objectHas(settings, 'useRegions')
 			variables: {
 				catalogTable: "${aws_dynamodb_table.gpu_catalog.name}",
 				catalogTtl: "86400",
-				useRegions: std.manifestJsonEx(catalogRegions, "")
+				useRegions: std.manifestJsonEx(catalogRegions, ""),
+				www_dns_names: settings.wwwEndpoint
 			}
 		}
 	}, {
