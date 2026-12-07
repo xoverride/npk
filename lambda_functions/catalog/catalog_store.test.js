@@ -72,6 +72,30 @@ test('listSpeeds returns a {type: obj} map of speeds: items only', async () => {
     'p4d.24xlarge': { mask: { 0: 2 } },
   });
   assert.equal(d.scanParams.TableName, 'tbl');
+  assert.match(d.scanParams.FilterExpression, /begins_with\(\s*pk\s*,\s*:p\s*\)/);
+  assert.equal(d.scanParams.ExpressionAttributeValues[':p'].S, 'speeds:');
+});
+
+test('listSpeeds follows LastEvaluatedKey across pages and returns the union', async () => {
+  process.env.catalogTable = 'tbl';
+  const calls = [];
+  const mk = (type, n) => ({ pk: { S: 'speeds:' + type }, value: { S: JSON.stringify({ mask: { 0: n } }) } });
+  const client = {
+    scan: (p) => ({ promise: async () => {
+      calls.push(p);
+      if (!p.ExclusiveStartKey) return { Items: [mk('g5.xlarge', 1)], LastEvaluatedKey: { pk: { S: 'speeds:g5.xlarge' } } };
+      return { Items: [mk('p4d.24xlarge', 2)] };
+    } }),
+  };
+  const store = createStore(() => client);
+  assert.deepEqual(await store.listSpeeds(), {
+    'g5.xlarge': { mask: { 0: 1 } },
+    'p4d.24xlarge': { mask: { 0: 2 } },
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].ExclusiveStartKey, undefined);
+  assert.deepEqual(calls[1].ExclusiveStartKey, { pk: { S: 'speeds:g5.xlarge' } });
+  assert.equal(calls[1].ExpressionAttributeValues[':p'].S, 'speeds:');
 });
 
 test('putRunStatus writes benchrun:<id>; launched sets active pointer', async () => {
