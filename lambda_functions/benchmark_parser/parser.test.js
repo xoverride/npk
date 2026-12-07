@@ -45,9 +45,14 @@ t.test('multi-device chunk is the average of per-device lines only (no #* total,
   assert.equal(parseBenchmark(mask, wl).wordlist['0'], 15e9);
 });
 
-t.test('Speed.#* total line without trailing timing is also excluded', () => {
-  const wl = 'Hash.Mode........: 0 (MD5)\nSpeed.#1.........: 10.0 GH/s (1ms)\nSpeed.#2.........: 20.0 GH/s (1ms)\nSpeed.#*.........: 30.0 GH/s\n';
+t.test('Speed.#* total line that WOULD match the speed regex (trailing space) is excluded', () => {
+  const wl = 'Hash.Mode........: 0 (MD5)\nSpeed.#1.........: 10.0 GH/s (1ms)\nSpeed.#2.........: 20.0 GH/s (1ms)\nSpeed.#*.........: 30.0 GH/s \n';
   assert.equal(parseWordlist(wl)['0'], 15e9);
+});
+
+t.test('real multi-device fixture: parseWordlist averages Speed.#1 and #2 (excludes #*)', () => {
+  const out = parseWordlist(fs.readFileSync(path.join(FIX, 'w-g4ad-benchmarks-6.2.4.txt'), 'utf8'));
+  assert.ok(rel(out['0'], (5493.7e6 + 5549.6e6) / 2) < 0.01);
 });
 
 t.test('parseBenchmark extracts hashcatVersion from the mask header', () => {
