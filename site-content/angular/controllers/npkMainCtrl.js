@@ -700,7 +700,7 @@ angular
   .controller('campaignCtrl', ['$scope', '$routeParams', '$timeout', 'pricingSvc', 'DICTIONARY_BUCKET', 'USERDATA_BUCKET', 'APIGATEWAY_URL', 'QUOTAS', 'FAMILYREGIONS', function($scope, $routeParams, $timeout, pricingSvc, DICTIONARY_BUCKET, USERDATA_BUCKET, APIGATEWAY_URL, QUOTAS, FAMILYREGIONS) {
 
     $scope.pricingSvc = pricingSvc;
-    pricingSvc.gpuSpeeds = pricingSvc.gpuWordlistSpeeds;
+    pricingSvc.gpuSpeeds = pricingSvc.speedsTableFor('wordlist');
     // window.campaignCtrl = $scope;
 
     $scope.hashType = 1000;
@@ -783,6 +783,8 @@ angular
       }
 
       $scope.families = pricingSvc.families;
+      // Catalog is now loaded: rebuild the speeds table so benchmarked speeds apply.
+      pricingSvc.gpuSpeeds = pricingSvc.speedsTableFor($scope.attackType == 3 ? 'mask' : 'wordlist');
       $scope.$applyAsync();
 
       await Promise.all(Object.keys(pricingSvc.families).map(async (gpu) => {
@@ -1177,9 +1179,9 @@ angular
     $scope.$watch('attackType', function() {
       $scope.compileManualCommands();
 
-      pricingSvc.gpuSpeeds = pricingSvc.gpuWordlistSpeeds;
+      pricingSvc.gpuSpeeds = pricingSvc.speedsTableFor('wordlist');
       if ($scope.attackType == 3) {
-        pricingSvc.gpuSpeeds = pricingSvc.gpuMaskSpeeds;
+        pricingSvc.gpuSpeeds = pricingSvc.speedsTableFor('mask');
       }
 
       $scope.getInstanceOptions();

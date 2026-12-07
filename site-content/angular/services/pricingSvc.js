@@ -77,6 +77,37 @@ angular
 
 			gpuSpeeds: {},
 
+			// Builds { [familyKey]: { [hashmode]: perGpuSpeed } } for mode 'mask' | 'wordlist',
+			// preferring benchmarked catalog speeds, falling back to the static tables.
+			// Families with neither are omitted so consumers' `|| 1` guard applies.
+			speedsTableFor: function (mode) {
+				const staticTable = mode === 'mask' ? this.gpuMaskSpeeds : this.gpuWordlistSpeeds;
+				const families = this.families || {};
+				const out = {};
+				const keys = new Set(Object.keys(staticTable).concat(Object.keys(families)));
+
+				keys.forEach((familyKey) => {
+					const speeds = families[familyKey] && families[familyKey].speeds;
+					let catalogMap = null;
+
+					if (speeds) {
+						const first = Object.keys(speeds)[0];
+						const candidate = first && speeds[first] && speeds[first][mode];
+						if (candidate && Object.keys(candidate).length > 0) {
+							catalogMap = candidate;
+						}
+					}
+
+					if (catalogMap) {
+						out[familyKey] = catalogMap;
+					} else if (staticTable[familyKey]) {
+						out[familyKey] = staticTable[familyKey];
+					}
+				});
+
+				return out;
+			},
+
 			pricing: new AWS.Pricing({
 				apiVersion: '2017-10-15',
 				region: 'us-east-1'
