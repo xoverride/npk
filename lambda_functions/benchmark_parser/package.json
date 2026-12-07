@@ -1,0 +1,13 @@
+{
+  "name": "benchmark_parser",
+  "version": "1.0.0",
+  "description": "NPK hashcat benchmark parser Lambda",
+  "main": "parser.js",
+  "dependencies": {
+    "aws-sdk": "^2"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "MIT"
+}
