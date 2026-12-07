@@ -1,6 +1,6 @@
 'use strict';
 
-const { materialize, isStale } = require('./catalog_core');
+const { materialize, isStale, mergeSpeeds } = require('./catalog_core');
 
 const DEFAULT_TTL_SECONDS = 86400;
 // Minimum spacing between forced (?force=1) rebuilds; a cache younger than this
@@ -136,15 +136,26 @@ async function handler(event, deps = {}) {
   const headers = corsHeaders(event);
   try {
     const qs = (event && event.queryStringParameters) || {};
+    const store = deps.store || defaultStore();
     const catalog = await refreshIfStale({
       force: qs.force === '1',
       ttlSeconds: Number(process.env.catalogTtl) || DEFAULT_TTL_SECONDS,
       forceCooldownSeconds: deps.forceCooldownSeconds,
       ec2Factory: deps.ec2Factory || defaultEc2Factory,
-      store: deps.store || defaultStore(),
+      store,
       regions: deps.regions || configuredRegions(),
     });
-    return { statusCode: 200, headers, body: JSON.stringify(catalog) };
+    let body = catalog;
+    try {
+      // NOTE: listSpeeds is a DynamoDB Scan; the catalog lambda IAM needs dynamodb:Scan.
+      const listSpeeds = deps.listSpeeds || (() => store.listSpeeds());
+      const merge = deps.mergeSpeeds || mergeSpeeds;
+      body = merge(catalog, await listSpeeds());
+    } catch (err) {
+      // Speeds are additive: never fail the catalog over them.
+      console.error('catalog: speeds unavailable, serving hardware catalog only', err);
+    }
+    return { statusCode: 200, headers, body: JSON.stringify(body) };
   } catch (err) {
     console.error('catalog handler failed', err);
     return { statusCode: 500, headers, body: JSON.stringify({ msg: 'Failed to load catalog' }) };

@@ -243,3 +243,29 @@ test('handler catalogTtl unset or NaN falls back to 86400', async () => {
   }
 });
 
+test('handler merges per-instance speeds into the 200 body', async () => {
+  const store = fakeStore(null);
+  const speeds = { 'g5.xlarge': { '1000': 12345 } };
+  const res = await handler({ queryStringParameters: null }, {
+    store, ec2Factory: fakeEc2Factory([]), regions, listSpeeds: async () => speeds,
+  });
+  assert.equal(res.statusCode, 200);
+  const families = JSON.parse(res.body).families;
+  const withSpeeds = Object.values(families).filter((f) => f.speeds);
+  assert.equal(withSpeeds.length, 1);
+  assert.deepEqual(withSpeeds[0].speeds, speeds);
+});
+
+test('handler still returns 200 with the hardware catalog when listSpeeds throws', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const store = fakeStore(null);
+  const res = await handler({ queryStringParameters: null }, {
+    store, ec2Factory: fakeEc2Factory([]), regions,
+    listSpeeds: async () => { throw new Error('AccessDeniedException: dynamodb:Scan'); },
+  });
+  assert.equal(res.statusCode, 200);
+  const families = JSON.parse(res.body).families;
+  assert.ok(Object.keys(families).length > 0);
+  assert.ok(Object.values(families).every((f) => f.speeds === undefined));
+});
+
