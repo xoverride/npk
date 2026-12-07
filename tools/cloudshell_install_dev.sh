@@ -11,10 +11,32 @@ if [[ $UID -eq 0 ]]; then
         return 1
 fi
 
-# install compiler, cmake3, and 7z
+# Detect OS: Amazon Linux 2 vs Amazon Linux 2023 (CloudShell is AL2023).
+# AL2 uses yum and does NOT support --allowerasing (a dnf-only flag).
+# AL2023 uses dnf/yum, supports --allowerasing, and ships curl-minimal, so
+# installing the full `curl` package needs --allowerasing to replace it.
+YUM_ERASE=""
+if grep -q '^VERSION_ID="2"' /etc/os-release 2>/dev/null; then
+        echo "[OS] Detected Amazon Linux 2"
+elif grep -q '^VERSION_ID="2023"' /etc/os-release 2>/dev/null; then
+        echo "[OS] Detected Amazon Linux 2023"
+        YUM_ERASE="--allowerasing"
+else
+        echo "[OS] Unknown OS, assuming AL2023 behavior"
+        YUM_ERASE="--allowerasing"
+fi
+
+# install compiler (independent of cmake: newer CloudShell images ship cmake
+# but not g++, which @hanazuki/node-jsonnet needs to build natively)
+if ! command -v g++ > /dev/null 2>&1; then
+        echo "[*] Installing C++ compiler"
+        sudo yum install -y $YUM_ERASE gcc-c++ > /dev/null
+fi
+
+# install cmake3, and 7z dependencies
 if [[ ! -f /usr/bin/cmake ]]; then
-        echo "[*] Installing CMake3, C++, and dependencies"
-        sudo yum install -y cmake3 gcc-c++ jq curl tar xz > /dev/null
+        echo "[*] Installing CMake3 and dependencies"
+        sudo yum install -y $YUM_ERASE cmake3 jq curl tar xz > /dev/null
         sudo ln -s /usr/bin/cmake3 /usr/bin/cmake
 fi
 
@@ -41,11 +63,11 @@ if [[ ! -f /usr/local/bin/7z ]]; then
                         echo "[+] 7-Zip $LATEST_7Z_RELEASE installed successfully"
                 else
                         echo "[!] Failed to download 7-Zip from GitHub, falling back to p7zip"
-                        sudo yum install -y p7zip p7zip-plugins > /dev/null
+                        sudo yum install -y $YUM_ERASE p7zip p7zip-plugins > /dev/null
                 fi
         else
                 echo "[!] Failed to fetch 7-Zip release info, falling back to p7zip"
-                sudo yum install -y p7zip p7zip-plugins > /dev/null
+                sudo yum install -y $YUM_ERASE p7zip p7zip-plugins > /dev/null
         fi
 fi
 
