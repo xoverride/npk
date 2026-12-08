@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { handler, statusHandler, DEFAULT_MAX_SPOT_PRICE } = require('./main');
+const { handler, statusHandler, admit, DEFAULT_MAX_SPOT_PRICE } = require('./main');
 const { validateInstanceAndRegion } = require('../create_campaign/validate');
 
 const catalog = {
@@ -10,7 +10,10 @@ const catalog = {
     'NVIDIA A10G': { gpu: 'A10G', architecture: 'x86_64', instances: { 'g5.xlarge': { gpuCount: 1, vcpu: 4 }, 'g5.2xlarge': { gpuCount: 1, vcpu: 8 } } },
     'NVIDIA H100': { gpu: 'H100', architecture: 'x86_64', instances: { 'p5.48xlarge': { gpuCount: 8, vcpu: 192 } } },
   },
-  regions: { 'us-east-1': { 'g5.xlarge': ['a'], 'g5.2xlarge': ['a'], 'p5.48xlarge': ['a'] } },
+  regions: {
+    'us-east-1': { 'g5.xlarge': ['a'], 'g5.2xlarge': ['a'], 'p5.48xlarge': ['a'] },
+    'us-west-2': { 'g5.xlarge': ['a'], 'g5.2xlarge': ['a'], 'p5.48xlarge': ['a'] },
+  },
 };
 
 function makeDeps(over = {}) {
@@ -39,6 +42,7 @@ function makeDeps(over = {}) {
       validateInstanceAndRegion,
       amiNameFor: (arch) => 'ami-name-' + arch,
       ec2Factory: () => ec2,
+      spotPriceFor: async () => 0.5, // $/hr; x 0.75h = $0.375 per type
       readUserdata: () => 'type={{INSTANCE_TYPE}} prefix={{S3_PREFIX}} region={{REGION}} bucket={{BUCKET}}',
       env: { subnets: JSON.stringify({ 'us-east-1a': 'subnet-a', 'us-east-1b': 'subnet-b' }), iamFleetRole: 'role', instanceProfile: 'arn:profile', gQuota: 100, pQuota: 100, userdata_bucket: 'ud', useRegions: '["us-east-1"]' },
       now: () => 1000000,
@@ -166,4 +170,152 @@ test('statusHandler returns active run state and logPrefix', async () => {
   assert.equal(body.state, 'launched');
   assert.equal(body.logPrefix, 'benchmarks/');
   assert.equal(body.runId, 'r9');
+});
+
+// ---- admit(): pure cheapest-first admission ----
+const item = (type, region, estCost, vcpu = 4) => ({ type, region, estCost, vcpu });
+const G = (region, n) => ({ [`${region}|g`]: n });
+
+test('admit: all fit under totalCap -> all launched', () => {
+  const r = admit([item('g5.xlarge', 'us-east-1', 1), item('g5.2xlarge', 'us-east-1', 2)],
+    { totalCap: 30, perInstanceCap: 5, quotaRemaining: G('us-east-1', 100) });
+  assert.equal(r.launched.length, 2);
+  assert.equal(r.skipped.length, 0);
+});
+
+test('admit: over totalCap -> cheapest-first subset, rest skipped total-cap', () => {
+  const items = [item('a1.x', 'r', 4), item('g5.xlarge', 'r', 3), item('g5.2xlarge', 'r', 2), item('g4dn.xlarge', 'r', 5)];
+  const r = admit(items, { totalCap: 6, perInstanceCap: 5, quotaRemaining: G('r', 1000) });
+  assert.deepEqual(r.launched.map((x) => x.type), ['g5.2xlarge', 'g5.xlarge']);
+  assert.ok(r.launched.reduce((s, x) => s + x.estCost, 0) <= 6);
+  assert.deepEqual(r.skipped.map((x) => x.type).sort(), ['a1.x', 'g4dn.xlarge']);
+  assert.ok(r.skipped.every((x) => x.reason === 'total-cap'));
+});
+
+test('admit: estCost over perInstanceCap skipped, others unaffected', () => {
+  const r = admit([item('g5.xlarge', 'r', 1), item('p5.48xlarge', 'r', 9)],
+    { totalCap: 30, perInstanceCap: 5, quotaRemaining: { 'r|g': 100, 'r|p': 1000 } });
+  assert.deepEqual(r.launched.map((x) => x.type), ['g5.xlarge']);
+  assert.deepEqual(r.skipped, [{ type: 'p5.48xlarge', reason: 'per-instance-cap' }]);
+});
+
+test('admit: quota exhaustion mid-fill skips remaining with reason quota', () => {
+  const r = admit([item('g5.xlarge', 'r', 1, 4), item('g5.2xlarge', 'r', 2, 8), item('g4dn.xlarge', 'r', 3, 4)],
+    { totalCap: 30, perInstanceCap: 5, quotaRemaining: G('r', 8) });
+  assert.deepEqual(r.launched.map((x) => x.type), ['g5.xlarge', 'g4dn.xlarge']);
+  assert.deepEqual(r.skipped, [{ type: 'g5.2xlarge', reason: 'quota' }]);
+});
+
+test('admit: quota is per (region, class) and does not mutate input', () => {
+  const q = { 'a|g': 4, 'b|g': 4 };
+  const r = admit([item('g5.xlarge', 'a', 1), item('g5.xlarge', 'b', 1), item('g5.2xlarge', 'a', 2)],
+    { totalCap: 30, perInstanceCap: 5, quotaRemaining: q });
+  assert.equal(r.launched.length, 2);
+  assert.deepEqual(r.skipped, [{ type: 'g5.2xlarge', reason: 'quota' }]);
+  assert.deepEqual(q, { 'a|g': 4, 'b|g': 4 });
+});
+
+// ---- handler: regions, caps, admission ----
+const caps = (body) => JSON.parse(body).summary;
+
+test('legacy string types + region still launches one fleet', async () => {
+  const m = makeDeps();
+  const res = await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
+  assert.equal(res.statusCode, 200);
+  assert.equal(m.fleets.length, 1);
+  assert.equal(caps(res.body).launched.length, 1);
+});
+
+test('object types launch in their own regions and tag MaxCost=perInstanceCap', async () => {
+  const regionsSeen = [];
+  const m = makeDeps();
+  m.deps.ec2Factory = (region) => { regionsSeen.push(region); return m.ec2; };
+  m.deps.env.quotas = JSON.stringify({ 'us-east-1': { 'L-3819A6DF': 100 }, 'us-west-2': { 'L-3819A6DF': 100 } });
+  const res = await handler(ev({
+    types: [{ type: 'g5.xlarge', region: 'us-east-1' }, { type: 'g5.2xlarge', region: 'us-west-2' }],
+    totalCap: 30, perInstanceCap: 4,
+  }), m.deps);
+  assert.equal(res.statusCode, 200);
+  const s = caps(res.body);
+  assert.equal(s.launched.length, 2);
+  assert.equal(m.fleets.length, s.launched.length);
+  assert.ok(regionsSeen.includes('us-east-1') && regionsSeen.includes('us-west-2'));
+  assert.deepEqual(s.launched.map((x) => x.region).sort(), ['us-east-1', 'us-west-2']);
+  for (const f of m.fleets) {
+    for (const spec of f.SpotFleetRequestConfig.LaunchSpecifications) {
+      const tags = spec.TagSpecifications[0].Tags;
+      assert.ok(tags.find((t) => t.Key === 'MaxCost' && t.Value === '4'));
+    }
+  }
+  assert.equal(s.perInstanceCap, 4);
+  assert.equal(s.totalCap, 30);
+});
+
+test('per-region quota: type in a region with no quota is skipped', async () => {
+  const m = makeDeps();
+  m.deps.env.quotas = JSON.stringify({ 'us-east-1': { 'L-3819A6DF': 100 }, 'us-west-2': { 'L-3819A6DF': 0 } });
+  const res = await handler(ev({ types: [{ type: 'g5.xlarge', region: 'us-east-1' }, { type: 'g5.2xlarge', region: 'us-west-2' }] }), m.deps);
+  assert.equal(res.statusCode, 200);
+  const s = caps(res.body);
+  assert.deepEqual(s.launched.map((x) => x.type), ['g5.xlarge']);
+  assert.deepEqual(s.skipped, [{ type: 'g5.2xlarge', reason: 'quota' }]);
+  assert.equal(m.fleets.length, 1);
+});
+
+test('no caps in request -> defaults $5 per instance / $30 total', async () => {
+  const m = makeDeps();
+  const res = await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
+  const s = caps(res.body);
+  assert.equal(s.perInstanceCap, 5);
+  assert.equal(s.totalCap, 30);
+  const tags = m.fleets[0].SpotFleetRequestConfig.LaunchSpecifications[0].TagSpecifications[0].Tags;
+  assert.ok(tags.find((t) => t.Key === 'MaxCost' && t.Value === '5'));
+});
+
+test('perInstanceCap cannot exceed benchmarkMaxSpotPrice', async () => {
+  const m = makeDeps();
+  m.deps.env.benchmarkMaxSpotPrice = '2';
+  const res = await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1', perInstanceCap: 100 }), m.deps);
+  assert.equal(caps(res.body).perInstanceCap, 2);
+});
+
+test('cheapest-first partial admission under totalCap; fleets == launched', async () => {
+  const prices = { 'g5.xlarge': 1, 'g5.2xlarge': 2, 'p5.48xlarge': 4 }; // x0.75h
+  const m = makeDeps({ spotPriceFor: async (ec2, type) => prices[type] });
+  m.deps.env.quotas = JSON.stringify({ 'us-east-1': { 'L-3819A6DF': 1000, 'L-7212CCBC': 1000 } });
+  const res = await handler(ev({ types: ['p5.48xlarge', 'g5.2xlarge', 'g5.xlarge'], region: 'us-east-1', totalCap: 3, perInstanceCap: 5 }), m.deps);
+  assert.equal(res.statusCode, 200);
+  const s = caps(res.body);
+  assert.deepEqual(s.launched.map((x) => x.type), ['g5.xlarge', 'g5.2xlarge']);
+  assert.deepEqual(s.skipped, [{ type: 'p5.48xlarge', reason: 'total-cap' }]);
+  assert.equal(s.estimatedTotal, 2.25);
+  assert.equal(m.fleets.length, s.launched.length);
+});
+
+test('backend uses its OWN spot price, ignoring client-supplied price', async () => {
+  const m = makeDeps({ spotPriceFor: async () => 100 }); // real price: $75 per run
+  const res = await handler(ev({
+    types: [{ type: 'g5.xlarge', region: 'us-east-1', price: 0.01, spotPrice: 0.01, estCost: 0.01 }],
+    price: 0.01, estCost: 0.01,
+  }), m.deps);
+  assert.equal(res.statusCode, 400); // nothing admissible
+  assert.equal(m.fleets.length, 0);
+  assert.equal(m.runs.run1, undefined);
+});
+
+test('nothing admitted -> 400 with skipped reasons, no run record', async () => {
+  const m = makeDeps();
+  m.deps.env.quotas = JSON.stringify({ 'us-east-1': { 'L-3819A6DF': 0 } });
+  const res = await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
+  assert.equal(res.statusCode, 400);
+  assert.match(res.body, /quota/);
+  assert.equal(m.fleets.length, 0);
+});
+
+test('price lookup failure fails closed (skipped price-unavailable)', async () => {
+  const m = makeDeps({ spotPriceFor: async (ec2, type) => { if (type === 'g5.2xlarge') throw new Error('x'); return 1; } });
+  const res = await handler(ev({ types: ['g5.xlarge', 'g5.2xlarge'], region: 'us-east-1' }), m.deps);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(caps(res.body).skipped, [{ type: 'g5.2xlarge', reason: 'price-unavailable' }]);
+  assert.equal(m.fleets.length, 1);
 });

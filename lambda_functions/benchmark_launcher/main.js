@@ -46,9 +46,66 @@ function resolveDeps(deps) {
     ec2Factory: deps.ec2Factory || ((region) => new (require('aws-sdk').EC2)({ region })),
     // Reads the rendered templates/benchmark_userdata.tpl (shipped as benchmark_userdata.sh).
     readUserdata: deps.readUserdata || (() => fs.readFileSync(__dirname + '/benchmark_userdata.sh', 'utf-8')),
+    // (ec2, type) -> $/hr. The backend's OWN price; never taken from the client.
+    spotPriceFor: deps.spotPriceFor || spotPriceFor,
     now: deps.now || (() => Math.floor(Date.now() / 1000)),
     newRunId: deps.newRunId || (() => require('crypto').randomBytes(8).toString('hex')),
   };
+}
+
+const QUOTA_CODES = { g: 'L-3819A6DF', p: 'L-7212CCBC' };
+const DEFAULT_PER_INSTANCE_CAP = 5;
+const DEFAULT_TOTAL_CAP = 30;
+const EPS = 1e-9;
+const round4 = (n) => Math.round(n * 1e4) / 1e4;
+
+// Highest current spot price across AZs ($/hr) for a type, from the caller's regional EC2 client.
+async function spotPriceFor(ec2, type) {
+  const res = await ec2.describeSpotPriceHistory({
+    InstanceTypes: [type],
+    ProductDescriptions: ['Linux/UNIX'],
+    StartTime: new Date(),
+  }).promise();
+  const prices = (res.SpotPriceHistory || []).map((p) => Number(p.SpotPrice)).filter((p) => p > 0);
+  if (prices.length === 0) throw new Error('no spot price for ' + type);
+  return Math.max(...prices);
+}
+
+// [string | {type, region?}] -> [{type, region}], de-duplicated; null on malformed input.
+function normalizeTypes(req, defaultRegion) {
+  if (!Array.isArray(req.types)) return null;
+  const out = [];
+  const seen = new Set();
+  for (const t of req.types) {
+    const type = typeof t === 'string' ? t : (t && typeof t === 'object' ? t.type : undefined);
+    if (typeof type !== 'string' || !type) return null;
+    const region = (t && typeof t === 'object' && t.region) || req.region || defaultRegion;
+    const key = type + '|' + region;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ type, region });
+  }
+  return out;
+}
+
+// Pure cheapest-first admission. items: [{type, region, vcpu, estCost}].
+// quotaRemaining: { 'region|class': vCPUs } (missing key = 0, fail closed). Input is not mutated.
+function admit(items, { totalCap, perInstanceCap, quotaRemaining }) {
+  const remaining = Object.assign({}, quotaRemaining);
+  const launched = [];
+  const skipped = [];
+  let total = 0;
+  const sorted = items.map((it, i) => ({ it, i })).sort((a, b) => (a.it.estCost - b.it.estCost) || (a.i - b.i));
+  for (const { it } of sorted) {
+    const key = `${it.region}|${it.type[0]}`;
+    if (it.estCost > perInstanceCap + EPS) { skipped.push({ type: it.type, reason: 'per-instance-cap' }); continue; }
+    if (total + it.estCost > totalCap + EPS) { skipped.push({ type: it.type, reason: 'total-cap' }); continue; }
+    if ((remaining[key] || 0) < it.vcpu) { skipped.push({ type: it.type, reason: 'quota' }); continue; }
+    remaining[key] -= it.vcpu;
+    total += it.estCost;
+    launched.push({ type: it.type, region: it.region, estCost: it.estCost, vcpu: it.vcpu });
+  }
+  return { launched, skipped };
 }
 
 function familyFor(catalog, type) {
@@ -93,15 +150,21 @@ async function handler(event, deps = {}) {
   } catch (e) {
     return reply(400, 'Invalid JSON body.');
   }
-  const types = Array.isArray(req.types) ? [...new Set(req.types)] : [];
-  if (types.length === 0 || types.some((t) => typeof t !== 'string')) {
+  let defaultRegion;
+  try { defaultRegion = JSON.parse(env.useRegions || '[]')[0]; } catch (e) { /* fall through */ }
+  const selected = normalizeTypes(req, defaultRegion);
+  if (!selected || selected.length === 0) {
     return reply(400, 'types must be a non-empty array of instance types.');
   }
-  let region = req.region;
-  if (!region) {
-    try { region = JSON.parse(env.useRegions || '[]')[0]; } catch (e) { /* fall through */ }
-  }
-  if (!region) return reply(400, 'region is required.');
+  if (selected.some((s) => !s.region)) return reply(400, 'region is required.');
+
+  // Caps are resolved server-side. perInstanceCap can never exceed the SpotPrice ceiling.
+  const maxSpotPrice = String(env.benchmarkMaxSpotPrice || DEFAULT_MAX_SPOT_PRICE);
+  const perInstanceCap = Math.min(
+    Number(req.perInstanceCap) || Number(env.benchmarkDefaultPerInstanceCap) || DEFAULT_PER_INSTANCE_CAP,
+    Number(maxSpotPrice) || Number(DEFAULT_MAX_SPOT_PRICE));
+  const totalCap = Number(req.totalCap) || Number(env.benchmarkDefaultTotalCap) || DEFAULT_TOTAL_CAP;
+  const runHours = (Number(env.benchmarkTypicalRunMinutes) || 45) / 60;
 
   let catalog;
   try {
@@ -112,19 +175,36 @@ async function handler(event, deps = {}) {
   }
 
   // Guardrails mirror create_campaign: validate each type, then g/p quota on summed vCPUs.
-  const needed = { g: 0, p: 0 };
-  for (const type of types) {
+  const items = [];
+  for (const { type, region } of selected) {
     const v = d.validateInstanceAndRegion(catalog, type, region);
     if (!v.ok) return reply(v.status, v.msg);
     const klass = type[0];
     if (klass !== 'g' && klass !== 'p') return reply(400, 'Unable to determine applicable quota for ' + type);
-    needed[klass] += v.vcpu * 1;
+    items.push({ type, region, vcpu: v.vcpu * 1 });
   }
-  const quotas = { g: Number(env.gQuota), p: Number(env.pQuota) };
-  for (const klass of ['g', 'p']) {
-    if (quotas[klass] < needed[klass]) {
-      return reply(400, `Order exceeds account quota limits. Needs ${needed[klass]} but account is limited to ${quotas[klass]}`);
+
+  // Per-(region,class) quota. env.quotas = JSON {region:{quotaCode:value}} (absent until wired);
+  // without it, fall back to the account-wide gQuota/pQuota with the legacy all-or-nothing check.
+  let quotaMap = null;
+  try { quotaMap = env.quotas ? (typeof env.quotas === 'string' ? JSON.parse(env.quotas) : env.quotas) : null; }
+  catch (e) { return reply(500, 'Invalid quota configuration.'); }
+  const quotaRemaining = {};
+  const regions = [...new Set(items.map((i) => i.region))];
+  if (quotaMap) {
+    for (const r of regions) {
+      for (const k of ['g', 'p']) quotaRemaining[`${r}|${k}`] = Number((quotaMap[r] || {})[QUOTA_CODES[k]]) || 0;
     }
+  } else {
+    const account = { g: Number(env.gQuota), p: Number(env.pQuota) };
+    const needed = { g: 0, p: 0 };
+    for (const i of items) needed[i.type[0]] += i.vcpu;
+    for (const k of ['g', 'p']) {
+      if (account[k] < needed[k]) {
+        return reply(400, `Order exceeds account quota limits. Needs ${needed[k]} but account is limited to ${account[k]}`);
+      }
+    }
+    for (const r of regions) for (const k of ['g', 'p']) quotaRemaining[`${r}|${k}`] = account[k];
   }
 
   // In-flight guard. Terminal runs never come back from getActiveRun; a 'launched' run
@@ -142,32 +222,59 @@ async function handler(event, deps = {}) {
 
   // Resolve everything launch needs (arch, AMI, userdata, specs) BEFORE writing the
   // run record, so a throw here can never strand the active pointer.
-  const maxSpotPrice = String(env.benchmarkMaxSpotPrice || DEFAULT_MAX_SPOT_PRICE);
-  let ec2;
   const plans = [];
+  let admission;
   try {
     const template = d.readUserdata();
-    ec2 = d.ec2Factory(region);
-    const subnets = subnetsFor(env, region);
-    for (const type of types) {
+    const ec2ByRegion = {};
+    const ec2For = (r) => (ec2ByRegion[r] = ec2ByRegion[r] || d.ec2Factory(r));
+
+    // Estimate each type's cost from the backend's OWN spot price; fail closed on lookup errors.
+    const priced = [];
+    const unpriced = [];
+    for (const it of items) {
+      try {
+        const price = Number(await d.spotPriceFor(ec2For(it.region), it.type));
+        if (!(price > 0)) throw new Error('bad price');
+        priced.push(Object.assign({}, it, { estCost: round4(price * runHours) }));
+      } catch (e) {
+        console.log(`spot price lookup failed for ${it.type} in ${it.region}`, e);
+        unpriced.push({ type: it.type, reason: 'price-unavailable' });
+      }
+    }
+    admission = admit(priced, { totalCap, perInstanceCap, quotaRemaining });
+    admission.skipped.push(...unpriced);
+    if (admission.launched.length === 0) {
+      return reply(400, { error: 'No instance types can be admitted under the caps and quota.', skipped: admission.skipped, totalCap, perInstanceCap });
+    }
+
+    const subnetsByRegion = {};
+    for (const { type, region } of admission.launched) {
+      const ec2 = ec2For(region);
+      subnetsByRegion[region] = subnetsByRegion[region] || subnetsFor(env, region);
       const architecture = familyFor(catalog, type).architecture || 'x86_64';
       const image = await findImage(ec2, d.amiNameFor(architecture), architecture);
       if (!image.ImageId) return reply(500, 'Unable to find a suitable AMI.');
-      plans.push({ type, launchSpecifications: buildSpecs({ type, imageId: image.ImageId, template, subnets, env, region }) });
+      const launchSpecifications = buildSpecs({ type, imageId: image.ImageId, template, subnets: subnetsByRegion[region], env, region, maxCost: perInstanceCap });
+      plans.push({ type, region, ec2, launchSpecifications });
     }
   } catch (e) {
     console.log('launch preparation failed', e);
     return reply(500, 'Failed to prepare benchmark launch.');
   }
 
+  const launched = admission.launched.map(({ type, region, estCost }) => ({ type, region, estCost }));
+  const estimatedTotal = round4(launched.reduce((s, x) => s + x.estCost, 0));
+  const types = launched.map((x) => x.type);
+  const region = launched[0].region;
   const runId = d.newRunId();
-  const record = { runId, state: 'launched', types, region, logPrefix: LOG_PREFIX, startedAt: now };
+  const record = { runId, state: 'launched', types, region, launched, totalCap, perInstanceCap, estimatedTotal, logPrefix: LOG_PREFIX, startedAt: now };
 
   // Write the run record before launching so concurrent requests hit the 409 guard
   // and results arriving early can find the run. Any throw below marks it 'failed'.
   await d.store.putRunStatus(runId, record);
   try {
-    for (const { type, launchSpecifications } of plans) {
+    for (const { type, ec2, launchSpecifications } of plans) {
       try {
         await ec2.requestSpotFleet({
           SpotFleetRequestConfig: {
@@ -195,7 +302,14 @@ async function handler(event, deps = {}) {
     return reply(500, e.message);
   }
 
-  return reply(200, { runId, summary: { types, region, count: types.length } });
+  return reply(200, {
+    runId,
+    summary: {
+      launched, skipped: admission.skipped, totalCap, perInstanceCap, estimatedTotal,
+      // Legacy fields.
+      types, region, count: types.length,
+    },
+  });
 }
 
 async function statusHandler(event, deps = {}) {
@@ -205,10 +319,10 @@ async function statusHandler(event, deps = {}) {
   return respond(d.env, event, 200, run);
 }
 
-module.exports = { handler, statusHandler, DEFAULT_MAX_RUN_SECONDS, DEFAULT_MAX_SPOT_PRICE };
+module.exports = { handler, statusHandler, admit, normalizeTypes, spotPriceFor, DEFAULT_MAX_RUN_SECONDS, DEFAULT_MAX_SPOT_PRICE };
 
 // One LaunchSpecification per AZ subnet for this instance type.
-function buildSpecs({ type, imageId, template, subnets, env, region }) {
+function buildSpecs({ type, imageId, template, subnets, env, region, maxCost }) {
   const userData = Buffer.from(renderUserdata(template, { type, region, bucket: env.userdata_bucket })).toString('base64');
   const specTemplate = {
     ImageId: imageId,
@@ -218,7 +332,7 @@ function buildSpecs({ type, imageId, template, subnets, env, region }) {
     IamInstanceProfile: { Arn: env.instanceProfile },
     TagSpecifications: [{
       ResourceType: 'instance',
-      Tags: [{ Key: 'ManifestPath', Value: `${LOG_PREFIX}${type}` }, { Key: 'instanceType', Value: type }],
+      Tags: [{ Key: 'ManifestPath', Value: `${LOG_PREFIX}${type}` }, { Key: 'instanceType', Value: type }, { Key: 'MaxCost', Value: String(maxCost) }],
     }],
     UserData: userData,
   };
