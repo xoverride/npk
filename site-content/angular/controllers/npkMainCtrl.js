@@ -3029,16 +3029,29 @@ angular
     $scope.$on('$destroy', function() { benchmarkLeaving = true; stopBenchmarkPolling(); });
     $scope.$on('$routeChangeStart', function() { benchmarkLeaving = true; stopBenchmarkPolling(); });
 
-    pricingSvc.loadCatalog().then(() => {
-      $scope.families = pricingSvc.families;
-      buildBenchmarkTypes();
-      if ($scope.$parent.cognitoSvc && $scope.$parent.cognitoSvc.isAdmin()) {
-        $scope.refreshBenchmarkStatus(true);
-      }
-      $scope.$applyAsync();
-    }).catch((err) => {
-      console.error('Unable to load GPU catalog', err);
-    });
+    // Wait for auth to finish initializing the signer before loading the catalog:
+    // loadCatalog() issues a SigV4-signed GET, and cognitoSigner is null until
+    // onReady resolves. Firing at controller-init races logon and throws
+    // "Cannot read properties of null (reading 'sign')", leaving families empty.
+    function initBenchmarkControl() {
+      pricingSvc.loadCatalog().then(() => {
+        $scope.families = pricingSvc.families;
+        buildBenchmarkTypes();
+        if ($scope.$parent.cognitoSvc && $scope.$parent.cognitoSvc.isAdmin()) {
+          $scope.refreshBenchmarkStatus(true);
+        }
+        $scope.$applyAsync();
+      }).catch((err) => {
+        console.error('Unable to load GPU catalog', err);
+      });
+    }
+
+    var cognitoReady = $scope.$parent.cognitoSvc && $scope.$parent.cognitoSvc.onReady;
+    if (cognitoReady && typeof cognitoReady.then === 'function') {
+      cognitoReady.then(initBenchmarkControl, initBenchmarkControl);
+    } else {
+      initBenchmarkControl();
+    }
 
     $scope.onReady = function() {
       $scope.$parent.startApp();
