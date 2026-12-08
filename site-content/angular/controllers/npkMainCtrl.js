@@ -2932,7 +2932,7 @@ angular
         $scope.$evalAsync(function() {
           done();
           if (!data || !data.cheapestRegion) { return; }
-          t.pricePerHr = data.price;
+          if (!t.overridden) { t.pricePerHr = data.price; } // an override owns pricePerHr (set by repriceBenchmarkType)
           t.cheapestPrice = data.price;
           t.cheapestRegion = String(data.cheapestRegion).replace(/[a-z]$/, ''); // AZ -> region
           if (!t.overridden) { t.region = t.cheapestRegion; }
@@ -2960,6 +2960,7 @@ angular
     function repriceBenchmarkType(t, region) {
       if (region === t.cheapestRegion && t.cheapestPrice !== undefined) {
         t.pricePerHr = t.cheapestPrice; // back on the cheapest region: known price
+        t.priceLoading = false; // any in-flight per-region response is dropped by its region guard
         return;
       }
       t.pricePerHr = undefined; // stale until the per-region price arrives; counted as unpriced
