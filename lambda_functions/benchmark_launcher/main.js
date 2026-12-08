@@ -24,8 +24,14 @@ const LOG_PREFIX = 'benchmarks/';
 function respond(env, event, statusCode, body) {
   const headers = { 'Content-Type': 'application/json' };
   const origin = event && event.headers && (event.headers.origin || event.headers.Origin);
-  const allowed = [env.www_dns_names, 'https://localhost'];
-  if (origin && allowed.indexOf(origin) >= 0) headers['Access-Control-Allow-Origin'] = origin;
+  // www_dns_names is a bare host (no scheme) but the browser Origin carries one,
+  // so normalize both sides by stripping the scheme before comparing. Matches the
+  // catalog lambda's corsHeaders(); without this the 200 is blocked by the browser.
+  const allowedHosts = [env.www_dns_names, 'https://localhost', 'localhost']
+    .filter(Boolean)
+    .map((o) => o.replace(/^https?:\/\//, ''));
+  const originHost = origin ? origin.replace(/^https?:\/\//, '') : '';
+  if (origin && allowedHosts.indexOf(originHost) >= 0) headers['Access-Control-Allow-Origin'] = origin;
   return { statusCode, headers, body: typeof body === 'string' ? body : JSON.stringify(body) };
 }
 
