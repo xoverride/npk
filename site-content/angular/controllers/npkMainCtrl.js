@@ -2992,6 +2992,50 @@ angular
       return $scope.benchmarkTypes.filter(function(t) { return t.checked; }).map(function(t) { return t.type; });
     };
 
+    // Tunable estimate/budget constants (advisory; the backend enforces the real caps).
+    var TYPICAL_RUN_MINUTES = 45;      // typical benchmark run length used for the estimate
+    var CEILING_RUN_MINUTES = 350;     // worst-case run length shown as "up to $X"
+    var DEFAULT_TOTAL_CAP = 30;        // default total spend cap (USD) per run
+    var DEFAULT_PER_INSTANCE_CAP = 5;  // default per-instance spend cap (USD)
+    $scope.benchmarkTotalCap = DEFAULT_TOTAL_CAP;
+    $scope.benchmarkPerInstanceCap = DEFAULT_PER_INSTANCE_CAP;
+
+    function money(n) { return Math.round(n * 100) / 100; }
+
+    // Display-only mirror of the backend cheapest-first admission control.
+    // Memoized on its inputs so ng-repeat over the result does not re-digest forever.
+    var previewKey = null, previewVal = { launched: [], skipped: [], estimatedTotal: 0, selectedCount: 0 };
+    $scope.benchmarkPreview = function() {
+      var total = Number($scope.benchmarkTotalCap), per = Number($scope.benchmarkPerInstanceCap);
+      var sel = $scope.benchmarkTypes.filter(function(t) { return t.checked; });
+      var key = JSON.stringify([total, per, sel.map(function(t) { return [t.type, t.region, t.pricePerHr]; })]);
+      if (key === previewKey) { return previewVal; }
+      var priced = [], skipped = [];
+      sel.forEach(function(t) {
+        var p = Number(t.pricePerHr);
+        if (!(p > 0)) { return; } // price unknown: cannot estimate; backend decides
+        priced.push({ type: t.type, region: t.region, pricePerHr: p,
+          estCost: money(p * TYPICAL_RUN_MINUTES / 60),
+          ceilingCost: money(p * CEILING_RUN_MINUTES / 60) });
+      });
+      priced.sort(function(a, b) { return a.estCost - b.estCost; });
+      var launched = [], running = 0;
+      priced.forEach(function(e) {
+        if (!(e.estCost <= per)) { skipped.push({ type: e.type, reason: 'per-instance-cap' }); }
+        else if (!(running + e.estCost <= total)) { skipped.push({ type: e.type, reason: 'total-cap' }); }
+        else { launched.push(e); running += e.estCost; }
+      });
+      // Quota is not checked in the preview; the backend enforces it.
+      previewKey = key;
+      previewVal = { launched: launched, skipped: skipped, estimatedTotal: money(running),
+        selectedCount: sel.length, unpriced: sel.length - priced.length };
+      return previewVal;
+    };
+
+    $scope.benchmarkReasonText = function(reason) {
+      return { 'per-instance-cap': 'over per-instance cap', 'total-cap': 'over total cap', 'quota': 'no quota' }[reason] || reason;
+    };
+
     $scope.benchmarkLogUrl = function() {
       var prefix = ($scope.benchmarkRun && $scope.benchmarkRun.logPrefix) || 'benchmarks/';
       return 'https://s3.console.aws.amazon.com/s3/buckets/' + USERDATA_BUCKET.name + '?prefix=' + encodeURIComponent(prefix) + '&region=' + USERDATA_BUCKET.region;
@@ -3059,14 +3103,21 @@ angular
     };
 
     $scope.launchBenchmark = function() {
-      var types = $scope.selectedBenchmarkTypes();
-      if (types.length === 0) {
+      var selected = $scope.benchmarkTypes.filter(function(t) { return t.checked; });
+      if (selected.length === 0) {
         $scope.benchmarkError = 'Select at least one instance type to benchmark.';
         $scope.benchmarkConfirming = false;
         return;
       }
-      var body = { types: types };
-      if ($scope.benchmarkRegion) { body.region = $scope.benchmarkRegion; }
+      var body = {
+        types: selected.map(function(t) { return { type: t.type, region: t.region }; }),
+        totalCap: $scope.benchmarkTotalCap,
+        perInstanceCap: $scope.benchmarkPerInstanceCap
+      };
+      // Top-level region only as a fallback for a type with no resolved region.
+      if ($scope.benchmarkRegion && selected.some(function(t) { return !t.region; })) {
+        body.region = $scope.benchmarkRegion;
+      }
 
       $scope.benchmarkBusy = true;
       $scope.benchmarkError = null;
@@ -3077,7 +3128,15 @@ angular
         $scope.benchmarkBusy = false;
         $scope.benchmarkConfirming = false;
         $scope.benchmarkLaunchSummary = data;
-        $scope.benchmarkRun = { state: 'launched', runId: data.runId, types: (data.summary || {}).types, region: (data.summary || {}).region, logPrefix: 'benchmarks/' };
+        var sum = data.summary || {};
+        var launchedList = sum.launched || [];
+        // Per-type regions come from summary.launched[]; runs may span regions.
+        $scope.benchmarkRun = {
+          state: 'launched', runId: data.runId,
+          types: launchedList.map(function(l) { return l.type; }),
+          launched: launchedList, skipped: sum.skipped || [],
+          logPrefix: 'benchmarks/'
+        };
         benchmarkPollActive = true;
         scheduleBenchmarkPoll();
         $scope.$applyAsync();

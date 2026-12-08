@@ -47,17 +47,43 @@
                 <option value="">(backend default)</option>
                 <option ng-repeat="(region, azs) in all_regions" value="{{ region }}">{{ region }}</option>
               </select>
-              <button class="btn btn-warning ml-3" ng-click="confirmBenchmark()" ng-disabled="benchmarkBusy || benchmarkConfirming">
+              <label class="ml-4 mr-2" for="benchmarkTotalCap">Total cap $</label>
+              <input id="benchmarkTotalCap" type="number" min="0" step="1" class="form-control form-control-sm" style="width: 90px;"
+                     ng-model="benchmarkTotalCap" ng-disabled="benchmarkBusy">
+              <label class="ml-3 mr-2" for="benchmarkPerInstanceCap">Per-instance cap $</label>
+              <input id="benchmarkPerInstanceCap" type="number" min="0" step="0.5" class="form-control form-control-sm" style="width: 90px;"
+                     ng-model="benchmarkPerInstanceCap" ng-disabled="benchmarkBusy">
+              <button class="btn btn-warning ml-3" ng-click="confirmBenchmark()"
+                      ng-disabled="benchmarkBusy || benchmarkConfirming || selectedBenchmarkTypes().length == 0 || (benchmarkPreview().unpriced == 0 && benchmarkPreview().launched.length == 0)">
                 Run Benchmarks
               </button>
+            </div>
+
+            <div class="mb-3" ng-if="selectedBenchmarkTypes().length > 0">
+              <b>Will launch {{ benchmarkPreview().launched.length }} of {{ benchmarkPreview().selectedCount }}</b>
+              &mdash; est. ${{ benchmarkPreview().estimatedTotal }} of ${{ benchmarkTotalCap }} cap
+              <small>(estimate assumes ~45 min per run; the server decides the final set)</small>
+              <ul class="mb-1">
+                <li ng-repeat="l in benchmarkPreview().launched">
+                  {{ l.type }} &middot; {{ l.region || 'default region' }} &middot; ${{ l.pricePerHr }}/hr &middot; ~${{ l.estCost }}
+                  <small>(up to ${{ l.ceilingCost }})</small>
+                </li>
+              </ul>
+              <div ng-if="benchmarkPreview().skipped.length">
+                <small>Would be skipped:</small>
+                <ul class="mb-1">
+                  <li ng-repeat="s in benchmarkPreview().skipped"><small>{{ s.type }} &mdash; {{ benchmarkReasonText(s.reason) }}</small></li>
+                </ul>
+              </div>
+              <small ng-if="benchmarkPreview().unpriced > 0">{{ benchmarkPreview().unpriced }} selected type(s) have no price yet and are not estimated.</small>
             </div>
 
             <div class="alert alert-danger" ng-if="benchmarkConfirming">
               <b>Confirm: this will spend money.</b>
               <div>
-                Launching {{ selectedBenchmarkTypes().length }} spot instance(s) in
-                <b>{{ benchmarkRegion || 'the backend default region' }}</b>:
-                <b>{{ selectedBenchmarkTypes().join(', ') }}</b>
+                Requesting {{ selectedBenchmarkTypes().length }} spot instance(s); the estimate shows
+                {{ benchmarkPreview().launched.length }} launching, ~${{ benchmarkPreview().estimatedTotal }} of ${{ benchmarkTotalCap }} cap.
+                The server applies the final cheapest-first selection.
               </div>
               <small>
                 Each type launches one spot instance (TargetCapacity 1) billed at the current spot price until it finishes and self-terminates; the spot price is capped per fleet. Only one run may be active at a time.
@@ -69,6 +95,22 @@
             </div>
 
             <div class="alert alert-danger" ng-if="benchmarkError">{{ benchmarkError }}</div>
+
+            <div class="mb-3" ng-if="benchmarkLaunchSummary.summary">
+              <b>Launched {{ benchmarkLaunchSummary.summary.launched.length }}</b>
+              <span ng-if="benchmarkLaunchSummary.summary.estimatedTotal !== undefined">
+                &mdash; est. ${{ benchmarkLaunchSummary.summary.estimatedTotal }} of ${{ benchmarkLaunchSummary.summary.totalCap }} cap
+              </span>
+              <ul class="mb-1">
+                <li ng-repeat="l in benchmarkLaunchSummary.summary.launched">{{ l.type }} &middot; {{ l.region }} &middot; ~${{ l.estCost }}</li>
+              </ul>
+              <div ng-if="benchmarkLaunchSummary.summary.skipped.length">
+                <small>Skipped:</small>
+                <ul class="mb-1">
+                  <li ng-repeat="s in benchmarkLaunchSummary.summary.skipped"><small>{{ s.type }} &mdash; {{ benchmarkReasonText(s.reason) }}</small></li>
+                </ul>
+              </div>
+            </div>
 
             <div ng-if="benchmarkRun">
               Status:
