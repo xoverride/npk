@@ -76,7 +76,7 @@ local benchmarkRegion = if std.length(catalogRegions) > 0 then catalogRegions[0]
 local benchmarkRegionQuotas = if std.objectHas(settings.quotas, benchmarkRegion) then settings.quotas[benchmarkRegion] else {};
 // Optional npk-settings.json override; a bare settings.x errors in jsonnet when the field is absent.
 local benchmarkSetting(name, default) = if std.objectHas(settings, name) then settings[name] else default;
-local benchmarkQuota(code) =if std.objectHas(benchmarkRegionQuotas, code) then benchmarkRegionQuotas[code] else 0;
+local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then benchmarkRegionQuotas[code] else 0;
 
 {
 	[if settings.useCustomDNS then 'acm.tf.json' else null]: {

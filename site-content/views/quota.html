@@ -53,6 +53,7 @@
               <label class="ml-3 mr-2" for="benchmarkPerInstanceCap">Per-instance cap $</label>
               <input id="benchmarkPerInstanceCap" type="number" min="0" step="0.5" class="form-control form-control-sm" style="width: 90px;"
                      ng-model="benchmarkPerInstanceCap" ng-disabled="benchmarkBusy">
+              <small class="text-muted ml-2">Total cap is an admission estimate; the per-instance cap is the hard per-fleet stop.</small>
               <button class="btn btn-warning ml-3" ng-click="confirmBenchmark()"
                       ng-disabled="benchmarkBusy || benchmarkConfirming || selectedBenchmarkTypes().length == 0 || (benchmarkPreview().unpriced == 0 && benchmarkPreview().launched.length == 0)">
                 Run Benchmarks
@@ -62,7 +63,8 @@
             <div class="mb-3" ng-if="selectedBenchmarkTypes().length > 0">
               <b>Will launch {{ benchmarkPreview().launched.length }} of {{ benchmarkPreview().selectedCount }}</b>
               &mdash; est. ${{ benchmarkPreview().estimatedTotal }} of ${{ benchmarkTotalCap }} cap
-              <small>(estimate assumes ~45 min per run; the server decides the final set)</small>
+              <br>
+              <small>Lower-bound estimate: assumes ~45 min/run at the cheapest AZ price; instances may run up to 6h. The total cap limits what is ADMITTED on this estimate &mdash; it is NOT a hard spend ceiling. The hard limit is the per-instance cap (${{ benchmarkPerInstanceCap }} each), enforced live; actual total can reach launched count &times; per-instance cap. The server decides the final set and its post-launch summary is authoritative.</small>
               <ul class="mb-1">
                 <li ng-repeat="l in benchmarkPreview().launched">
                   {{ l.type }} &middot; {{ l.region || 'default region' }} &middot; ${{ l.pricePerHr }}/hr &middot; ~${{ l.estCost }}
