@@ -56,6 +56,7 @@ function resolveDeps(deps) {
 const QUOTA_CODES = { g: 'L-3819A6DF', p: 'L-7212CCBC' };
 const DEFAULT_PER_INSTANCE_CAP = 5;
 const DEFAULT_TOTAL_CAP = 30;
+const DEFAULT_MAX_TOTAL_CAP = 100;
 const EPS = 1e-9;
 const round4 = (n) => Math.round(n * 1e4) / 1e4;
 
@@ -163,7 +164,10 @@ async function handler(event, deps = {}) {
   const perInstanceCap = Math.min(
     Number(req.perInstanceCap) || Number(env.benchmarkDefaultPerInstanceCap) || DEFAULT_PER_INSTANCE_CAP,
     Number(maxSpotPrice) || Number(DEFAULT_MAX_SPOT_PRICE));
-  const totalCap = Number(req.totalCap) || Number(env.benchmarkDefaultTotalCap) || DEFAULT_TOTAL_CAP;
+  // totalCap is clamped to a server-side ceiling so a crafted POST cannot raise the whole-run budget.
+  const totalCap = Math.min(
+    Number(req.totalCap) || Number(env.benchmarkDefaultTotalCap) || DEFAULT_TOTAL_CAP,
+    Number(env.benchmarkMaxTotalCap) || DEFAULT_MAX_TOTAL_CAP);
   const runHours = (Number(env.benchmarkTypicalRunMinutes) || 45) / 60;
 
   let catalog;

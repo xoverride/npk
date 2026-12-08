@@ -74,7 +74,9 @@ local catalogRegions = if std.objectHas(settings, 'useRegions')
 local benchmarkRegion = if std.length(catalogRegions) > 0 then catalogRegions[0] else settings.primaryRegion;
 // (std.get is unavailable in the bundled jsonnet, so use objectHas.)
 local benchmarkRegionQuotas = if std.objectHas(settings.quotas, benchmarkRegion) then settings.quotas[benchmarkRegion] else {};
-local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then benchmarkRegionQuotas[code] else 0;
+// Optional npk-settings.json override; a bare settings.x errors in jsonnet when the field is absent.
+local benchmarkSetting(name, default) = if std.objectHas(settings, name) then settings[name] else default;
+local benchmarkQuota(code) =if std.objectHas(benchmarkRegionQuotas, code) then benchmarkRegionQuotas[code] else 0;
 
 {
 	[if settings.useCustomDNS then 'acm.tf.json' else null]: {
@@ -592,6 +594,13 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 				// useRegions[0]); g/vt and p quota codes per catalog_core.quotaCodeFor.
 				gQuota: std.toString(benchmarkQuota("L-3819A6DF")),
 				pQuota: std.toString(benchmarkQuota("L-7212CCBC")),
+				// Full per-region quota map { region: { code: value } } for per-type admission.
+				quotas: std.strReplace(std.manifestJsonEx(settings.quotas, ""), "\n", ""),
+				benchmarkDefaultTotalCap: std.toString(benchmarkSetting("benchmarkDefaultTotalCap", "30")),
+				benchmarkDefaultPerInstanceCap: std.toString(benchmarkSetting("benchmarkDefaultPerInstanceCap", "5")),
+				// Server-side ceiling: a client-supplied totalCap is clamped to this.
+				benchmarkMaxTotalCap: std.toString(benchmarkSetting("benchmarkMaxTotalCap", "100")),
+				benchmarkTypicalRunMinutes: std.toString(benchmarkSetting("benchmarkTypicalRunMinutes", "45")),
 				userdata_bucket: "${aws_s3_bucket.user_data.id}",
 				instanceProfile: "${aws_iam_instance_profile.npk_node.arn}",
 				iamFleetRole: "${aws_iam_role.npk_fleet_role.arn}",

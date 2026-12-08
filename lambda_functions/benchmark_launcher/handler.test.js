@@ -279,6 +279,30 @@ test('perInstanceCap cannot exceed benchmarkMaxSpotPrice', async () => {
   assert.equal(caps(res.body).perInstanceCap, 2);
 });
 
+test('totalCap cannot exceed benchmarkMaxTotalCap (crafted POST)', async () => {
+  const m = makeDeps();
+  m.deps.env.benchmarkMaxTotalCap = '50';
+  const res = await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1', totalCap: 1e9 }), m.deps);
+  assert.equal(res.statusCode, 200);
+  assert.equal(caps(res.body).totalCap, 50);
+});
+
+test('totalCap ceiling defaults to 100 when env unset', async () => {
+  const m = makeDeps();
+  const res = await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1', totalCap: 1e9 }), m.deps);
+  assert.equal(caps(res.body).totalCap, 100);
+});
+
+test('env benchmarkDefaultTotalCap / benchmarkDefaultPerInstanceCap overrides apply', async () => {
+  const m = makeDeps();
+  m.deps.env.benchmarkDefaultTotalCap = '12';
+  m.deps.env.benchmarkDefaultPerInstanceCap = '3';
+  const res = await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
+  assert.equal(res.statusCode, 200);
+  assert.equal(caps(res.body).totalCap, 12);
+  assert.equal(caps(res.body).perInstanceCap, 3);
+});
+
 test('cheapest-first partial admission under totalCap; fleets == launched', async () => {
   const prices = { 'g5.xlarge': 1, 'g5.2xlarge': 2, 'p5.48xlarge': 4 }; // x0.75h
   const m = makeDeps({ spotPriceFor: async (ec2, type) => prices[type] });
