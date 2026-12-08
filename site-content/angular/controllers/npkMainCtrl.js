@@ -1896,12 +1896,25 @@ angular
       }, {});
     };
 
-    pricingSvc.loadCatalog().then(() => {
-      buildGpus();
-      $scope.$applyAsync();
-    }).catch((err) => {
-      console.error('Unable to load GPU catalog', err);
-    });
+    // Wait for auth to initialize the signer before loading the catalog:
+    // loadCatalog() issues a SigV4-signed GET and cognitoSigner is null until
+    // onReady resolves, so firing at controller-init races logon and throws
+    // "Cannot read properties of null (reading 'sign')", leaving gpus empty.
+    function initCatalog() {
+      pricingSvc.loadCatalog().then(() => {
+        buildGpus();
+        $scope.$applyAsync();
+      }).catch((err) => {
+        console.error('Unable to load GPU catalog', err);
+      });
+    }
+
+    var cognitoReady = $scope.$parent.cognitoSvc && $scope.$parent.cognitoSvc.onReady;
+    if (cognitoReady && typeof cognitoReady.then === 'function') {
+      cognitoReady.then(initCatalog, initCatalog);
+    } else {
+      initCatalog();
+    }
 
     // Apply the tooltips after campaigns are loaded.
     $scope.$watch('campaigns_loaded', function() {
