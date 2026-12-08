@@ -2933,6 +2933,7 @@ angular
           done();
           if (!data || !data.cheapestRegion) { return; }
           t.pricePerHr = data.price;
+          t.cheapestPrice = data.price;
           t.cheapestRegion = String(data.cheapestRegion).replace(/[a-z]$/, ''); // AZ -> region
           if (!t.overridden) { t.region = t.cheapestRegion; }
         });
@@ -2955,15 +2956,45 @@ angular
       $scope.benchmarkTypes.forEach(function(t) { t.checked = !t.hasSpeeds; ensureBenchmarkPrice(t); });
     };
 
+    // Re-price a type for the region actually chosen (pricePerHr must match t.region).
+    function repriceBenchmarkType(t, region) {
+      if (region === t.cheapestRegion && t.cheapestPrice !== undefined) {
+        t.pricePerHr = t.cheapestPrice; // back on the cheapest region: known price
+        return;
+      }
+      t.pricePerHr = undefined; // stale until the per-region price arrives; counted as unpriced
+      t.priceLoading = true;
+      // getSpotPriceHistory(type, forceRegion) overwrites the shared cheapest-region
+      // cache (pricingSvc.spotPrice[type]); save and restore it so other callers are unaffected.
+      var cached = pricingSvc.spotPrice ? pricingSvc.spotPrice[t.type] : undefined;
+      var restore = function() {
+        if (pricingSvc.spotPrice) {
+          if (cached === undefined) { delete pricingSvc.spotPrice[t.type]; } else { pricingSvc.spotPrice[t.type] = cached; }
+        }
+      };
+      pricingSvc.getSpotPriceHistory(t.type, region).then(function(data) {
+        restore();
+        $scope.$evalAsync(function() {
+          if (t.region !== region) { return; } // user changed region again; ignore stale response
+          t.priceLoading = false;
+          t.pricePerHr = (data && !(data instanceof Error) && data.price > 0) ? data.price : undefined;
+        });
+      }, function() {
+        restore();
+        $scope.$evalAsync(function() { if (t.region === region) { t.priceLoading = false; } });
+      });
+    }
+
     $scope.setBenchmarkRegion = function(t, region) {
       t.region = region;
       t.overridden = true;
+      repriceBenchmarkType(t, region);
     };
 
     $scope.useCheapestForAll = function() {
       $scope.benchmarkTypes.forEach(function(t) {
         t.overridden = false;
-        if (t.cheapestRegion) { t.region = t.cheapestRegion; }
+        if (t.cheapestRegion) { t.region = t.cheapestRegion; repriceBenchmarkType(t, t.region); }
       });
     };
 
@@ -3000,13 +3031,20 @@ angular
     $scope.benchmarkTotalCap = DEFAULT_TOTAL_CAP;
     $scope.benchmarkPerInstanceCap = DEFAULT_PER_INSTANCE_CAP;
 
+    // Empty/invalid number input yields null/NaN: fall back to the default.
+    function capOrDefault(v, dflt) {
+      var n = Number(v);
+      return (v === null || v === undefined || v === '' || !isFinite(n)) ? dflt : n;
+    }
+
     function money(n) { return Math.round(n * 100) / 100; }
 
     // Display-only mirror of the backend cheapest-first admission control.
     // Memoized on its inputs so ng-repeat over the result does not re-digest forever.
     var previewKey = null, previewVal = { launched: [], skipped: [], estimatedTotal: 0, selectedCount: 0 };
     $scope.benchmarkPreview = function() {
-      var total = Number($scope.benchmarkTotalCap), per = Number($scope.benchmarkPerInstanceCap);
+      var total = capOrDefault($scope.benchmarkTotalCap, DEFAULT_TOTAL_CAP);
+      var per = capOrDefault($scope.benchmarkPerInstanceCap, DEFAULT_PER_INSTANCE_CAP);
       var sel = $scope.benchmarkTypes.filter(function(t) { return t.checked; });
       var key = JSON.stringify([total, per, sel.map(function(t) { return [t.type, t.region, t.pricePerHr]; })]);
       if (key === previewKey) { return previewVal; }
@@ -3103,6 +3141,7 @@ angular
     };
 
     $scope.launchBenchmark = function() {
+      $scope.benchmarkLaunchSummary = null;
       var selected = $scope.benchmarkTypes.filter(function(t) { return t.checked; });
       if (selected.length === 0) {
         $scope.benchmarkError = 'Select at least one instance type to benchmark.';
@@ -3111,8 +3150,8 @@ angular
       }
       var body = {
         types: selected.map(function(t) { return { type: t.type, region: t.region }; }),
-        totalCap: $scope.benchmarkTotalCap,
-        perInstanceCap: $scope.benchmarkPerInstanceCap
+        totalCap: capOrDefault($scope.benchmarkTotalCap, DEFAULT_TOTAL_CAP),
+        perInstanceCap: capOrDefault($scope.benchmarkPerInstanceCap, DEFAULT_PER_INSTANCE_CAP)
       };
       // Top-level region only as a fallback for a type with no resolved region.
       if ($scope.benchmarkRegion && selected.some(function(t) { return !t.region; })) {
