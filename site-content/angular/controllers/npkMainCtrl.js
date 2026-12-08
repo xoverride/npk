@@ -2899,23 +2899,73 @@ angular
 
     function buildBenchmarkTypes() {
       var previous = {};
-      $scope.benchmarkTypes.forEach(function(t) { previous[t.type] = t.checked; });
+      $scope.benchmarkTypes.forEach(function(t) { previous[t.type] = t; });
       var list = [];
       var fams = pricingSvc.families || {};
       Object.keys(fams).forEach(function(familyKey) {
         var fam = fams[familyKey] || {};
         Object.keys(fam.instances || {}).forEach(function(instanceType) {
           var hasSpeeds = !!(fam.speeds && fam.speeds[instanceType]);
+          var prev = previous[instanceType];
           list.push({
             type: instanceType,
             familyKey: familyKey,
             hasSpeeds: hasSpeeds,
-            checked: previous.hasOwnProperty(instanceType) ? previous[instanceType] : !hasSpeeds
+            checked: prev ? prev.checked : !hasSpeeds,
+            region: prev ? prev.region : undefined,
+            cheapestRegion: prev ? prev.cheapestRegion : undefined,
+            pricePerHr: prev ? prev.pricePerHr : undefined,
+            overridden: prev ? !!prev.overridden : false
           });
         });
       });
       $scope.benchmarkTypes = list;
+      list.forEach(ensureBenchmarkPrice);
     }
+
+    // Lazily resolve the cheapest region/price for a SELECTED type only.
+    function ensureBenchmarkPrice(t) {
+      if (!t.checked || t.priceLoading || t.cheapestRegion !== undefined) { return; }
+      t.priceLoading = true;
+      var done = function() { t.priceLoading = false; };
+      pricingSvc.getSpotPriceHistory(t.type).then(function(data) {
+        $scope.$evalAsync(function() {
+          done();
+          if (!data || !data.cheapestRegion) { return; }
+          t.pricePerHr = data.price;
+          t.cheapestRegion = String(data.cheapestRegion).replace(/[a-z]$/, ''); // AZ -> region
+          if (!t.overridden) { t.region = t.cheapestRegion; }
+        });
+      }, function() {
+        $scope.$evalAsync(done); // price lookup failed: leave fields undefined
+      });
+    }
+
+    $scope.onBenchmarkToggle = function(t) { ensureBenchmarkPrice(t); };
+
+    $scope.selectAllBenchmarks = function() {
+      $scope.benchmarkTypes.forEach(function(t) { t.checked = true; ensureBenchmarkPrice(t); });
+    };
+
+    $scope.unselectAllBenchmarks = function() {
+      $scope.benchmarkTypes.forEach(function(t) { t.checked = false; });
+    };
+
+    $scope.resetBenchmarkSelection = function() {
+      $scope.benchmarkTypes.forEach(function(t) { t.checked = !t.hasSpeeds; ensureBenchmarkPrice(t); });
+    };
+
+    $scope.setBenchmarkRegion = function(t, region) {
+      t.region = region;
+      t.overridden = true;
+    };
+
+    $scope.useCheapestForAll = function() {
+      $scope.benchmarkTypes.forEach(function(t) {
+        t.overridden = false;
+        if (t.cheapestRegion) { t.region = t.cheapestRegion; }
+      });
+    };
 
     function benchmarkErrorText(data) {
       var msg = (data && data.responseText) || (data && data.statusText) || 'Request failed';

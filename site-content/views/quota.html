@@ -14,13 +14,31 @@
             </div>
           </div>
           <div class="card-body text-left text-white">
+            <div class="mb-3">
+              <button class="btn btn-sm btn-outline-light mr-2" ng-click="selectAllBenchmarks()" ng-disabled="benchmarkBusy">Select all</button>
+              <button class="btn btn-sm btn-outline-light mr-2" ng-click="unselectAllBenchmarks()" ng-disabled="benchmarkBusy">Unselect all</button>
+              <button class="btn btn-sm btn-outline-light mr-2" ng-click="resetBenchmarkSelection()" ng-disabled="benchmarkBusy">Reset</button>
+              <button class="btn btn-sm btn-outline-warning" ng-click="useCheapestForAll()" ng-disabled="benchmarkBusy">Use cheapest region for all</button>
+              <span class="ml-3"><small>{{ selectedBenchmarkTypes().length }} selected</small></span>
+            </div>
             <div class="row">
-              <div class="col-md-4 mb-2" ng-repeat="t in benchmarkTypes | orderBy: ['familyKey', 'type']">
-                <label class="mb-0">
-                  <input type="checkbox" ng-model="t.checked" ng-disabled="benchmarkBusy">
-                  {{ t.type }}
-                  <span class="badge badge-sm" ng-class="t.hasSpeeds ? 'badge-success' : 'badge-warning'">{{ t.hasSpeeds ? 'benchmarked' : 'no speeds' }}</span>
-                </label>
+              <div class="col-md-4 mb-3" ng-repeat="t in benchmarkTypes | orderBy: ['familyKey', 'type']">
+                <div class="p-2 rounded h-100"
+                     ng-style="t.checked ? {'border': '2px solid #ffc107', 'background': 'rgba(255,193,7,0.15)'} : {'border': '2px solid transparent', 'opacity': '0.65'}">
+                  <label class="mb-0 d-block" style="cursor: pointer;">
+                    <input type="checkbox" ng-model="t.checked" ng-change="onBenchmarkToggle(t)" ng-disabled="benchmarkBusy" style="transform: scale(1.4);" class="mr-2">
+                    <b>{{ t.type }}</b>
+                    <span class="badge badge-sm" ng-class="t.hasSpeeds ? 'badge-success' : 'badge-warning'">{{ t.hasSpeeds ? 'benchmarked' : 'no speeds' }}</span>
+                  </label>
+                  <div ng-if="t.checked" class="mt-1">
+                    <small ng-if="t.region">{{ t.region }}<span ng-if="t.pricePerHr"> &middot; ${{ t.pricePerHr }}/hr</span></small>
+                    <small ng-if="!t.region && t.priceLoading">looking up cheapest region...</small>
+                    <select class="form-control form-control-sm mt-1" style="max-width: 200px;"
+                            ng-model="t.region" ng-change="setBenchmarkRegion(t, t.region)" ng-disabled="benchmarkBusy">
+                      <option ng-repeat="(region, azs) in all_regions" value="{{ region }}">{{ region }}{{ region == t.cheapestRegion ? ' (cheapest)' : '' }}</option>
+                    </select>
+                  </div>
+                </div>
               </div>
             </div>
             <div class="form-inline my-3">
