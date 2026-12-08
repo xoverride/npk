@@ -92,7 +92,7 @@ fi
 
 # ---------------------------------------------------------------------------
 # Benchmark-only boot script. Per-run values are injected by the benchmark
-# launcher via token replacement; terraform injects the ${...} values.
+# launcher via token replacement; terraform injects the $${...} values.
 # Everything is written to the ROOT volume: a benchmark instance has no block
 # device mapping, so the instance-store format step from userdata.tpl is NOT used.
 # NOTE: the ERR trap above exits on any failed command, so fallible commands
