@@ -3210,7 +3210,7 @@ angular
         Object.keys(pricingSvc.hashTypes || {}).forEach(function(name) {
           names[String(pricingSvc.hashTypes[name])] = name;
         });
-        return signedBenchmarkCall('GET', '/benchmark/misses').then(function(data) {
+        return signedBenchmarkCall('GET', '/v1/benchmark/misses').then(function(data) {
           rows = (data && data.misses) || (Array.isArray(data) ? data : []);
           $scope.benchmarkMisses = rows.map(function(m) {
             return {

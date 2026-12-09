@@ -78,7 +78,9 @@
 					],
 					resources: [
 						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark" % apiName,
-						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark/status" % apiName
+						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark/status" % apiName,
+						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark/misses" % apiName,
+						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark/config" % apiName
 					]
 				}, {
 					sid: "adminSettings",
