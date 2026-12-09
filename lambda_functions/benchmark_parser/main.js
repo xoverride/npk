@@ -43,7 +43,10 @@ async function fetchText(s3, Bucket, Key) {
     const res = await s3.getObject({ Bucket, Key }).promise();
     return res.Body.toString('utf8');
   } catch (e) {
-    if (e && (e.code === 'NoSuchKey' || e.code === 'NotFound')) return null;
+    // A missing key reads as NoSuchKey/NotFound WITH s3:ListBucket, but as AccessDenied
+    // WITHOUT it (S3 hides existence). Treat all three as "absent" so a not-yet-written
+    // wordlist file (mask-only run) doesn't fail the whole parse.
+    if (e && (e.code === 'NoSuchKey' || e.code === 'NotFound' || e.code === 'AccessDenied')) return null;
     throw e;
   }
 }

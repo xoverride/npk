@@ -105,6 +105,23 @@ test('one missing file is tolerated; unrelated keys and errors never throw', asy
   await handler({}, {});
 });
 
+test('missing file that reads as AccessDenied (no ListBucket) is tolerated like NoSuchKey', async () => {
+  // Without s3:ListBucket, a getObject on an absent key returns AccessDenied, not
+  // NoSuchKey. fetchText must treat it as absent so a mask-only run still writes speeds.
+  const s3AccessDenied = {
+    getObject: ({ Key }) => ({
+      promise: async () => {
+        if (Key === 'benchmarks/g5.xlarge/benchmark-results.txt') return { Body: Buffer.from(maskText) };
+        const e = new Error('Access Denied'); e.code = 'AccessDenied'; throw e;
+      },
+    }),
+  };
+  const store = fakeStore();
+  await handler(event(), { s3: s3AccessDenied, store, staticReference: () => null });
+  assert.equal(store.speeds.length, 1);
+  assert.deepEqual(store.speeds[0][1].wordlist, {});
+});
+
 test('missing active run: speeds still written, status update skipped, no throw', async () => {
   const store = fakeStore({ active: null });
   await handler(event(), { s3: fakeS3(FILES), store, staticReference: () => null });

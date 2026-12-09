@@ -645,7 +645,10 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 				benchmarkMaxTotalCap: std.toString(benchmarkSetting("benchmarkMaxTotalCap", "100")),
 				benchmarkTypicalRunMinutes: std.toString(benchmarkSetting("benchmarkTypicalRunMinutes", "45")),
 				userdata_bucket: "${aws_s3_bucket.user_data.id}",
-				instanceProfile: "${aws_iam_instance_profile.npk_node.arn}",
+				// The launcher ONLY launches benchmark instances, so it passes the dedicated
+				// benchmark profile (IAM-isolated from campaign data). Campaign launches
+				// (execute_campaign) continue to use npk_node.
+				instanceProfile: "${aws_iam_instance_profile.npk_benchmark_node.arn}",
 				iamFleetRole: "${aws_iam_role.npk_fleet_role.arn}",
 				// Region-keyed { region: { az: subnetId } }, per the launcher's subnetsFor().
 				subnets: std.strReplace(std.manifestJsonEx({
@@ -724,6 +727,23 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 			resources: [
 				"${aws_s3_bucket.user_data.arn}/benchmarks/*"
 			]
+		},{
+		// getObject on a MISSING key returns AccessDenied (not NoSuchKey) without
+		// ListBucket; the parser lists benchmarks/* to distinguish missing from denied.
+		sid: "s3ListBenchmarks",
+		actions: [
+			"s3:ListBucket"
+		],
+		resources: [
+			"${aws_s3_bucket.user_data.arn}"
+		],
+		condition: {
+			test: "StringLike",
+			variable: "s3:prefix",
+			values: [
+				"benchmarks/*"
+			]
+		}
 		},{
 			sid: "ddbCatalog",
 			actions: [

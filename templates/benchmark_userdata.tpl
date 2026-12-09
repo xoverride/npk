@@ -134,10 +134,16 @@ if [ ! -x "$AWS_BIN" ]; then
 fi
 # Single flush script used by cron, the shutdown trap and the final sync.
 # Unquoted heredoc on purpose: cron has no env, so values are expanded NOW and baked in.
-# /potfiles holds only the log symlink + result files, so syncing it whole (log included) stays tiny.
+# Result files go to $ManifestPath/<file> (the SAME key the parser triggers on and the
+# resume step reads), so the per-minute sync delivers continuous durability: partial
+# results reach the parser every minute, not only at phase completion. The log goes under
+# potfiles/ so it does NOT match the parser's result-key regex (it would be a no-op trigger).
 cat > /root/flush.sh <<FLUSHEOF || true
 #!/bin/bash
-$AWS_BIN --region $USERDATAREGION s3 sync /potfiles/ s3://$USERDATA/$ManifestPath/potfiles/ || true
+for f in benchmark-results.txt wordlist-benchmark-results.txt; do
+	[ -f "/potfiles/\$f" ] && $AWS_BIN --region $USERDATAREGION s3 cp "/potfiles/\$f" "s3://$USERDATA/$ManifestPath/\$f" || true
+done
+$AWS_BIN --region $USERDATAREGION s3 cp "/potfiles/$INSTANCEID-output.log" "s3://$USERDATA/$ManifestPath/potfiles/$INSTANCEID-output.log" || true
 FLUSHEOF
 chmod +x /root/flush.sh || true
 echo "* * * * * root bash /root/flush.sh" >> /etc/crontab
