@@ -87,9 +87,11 @@ async function readSettingFromTable(env, settingKey) {
   return null;
 }
 
-const safe = async (fn) => { try { return await fn(); } catch (e) { console.log('setting read failed', e); return null; } };
+const safe = async (fn, label = 'setting') => {
+  try { return await fn(); } catch (e) { console.log(`setting read failed (${label})`, e); return null; }
+};
 
-const QUOTA_CODES ={ g: 'L-3819A6DF', p: 'L-7212CCBC' };
+const QUOTA_CODES = { g: 'L-3819A6DF', p: 'L-7212CCBC' };
 const DEFAULT_PER_INSTANCE_CAP = 5;
 const DEFAULT_TOTAL_CAP = 30;
 const DEFAULT_MAX_TOTAL_CAP = 100;
@@ -175,10 +177,44 @@ async function findImage(ec2, amiName, architecture) {
     { CreationDate: '1980-01-01T00:00:00.000Z' });
 }
 
+// Effective admin-curated mode lists; a read failure falls back to defaults.
+async function effectiveModes(d) {
+  const read = (key) => safe(() => d.readSetting(key), key);
+  return {
+    modes: parseModeList(await read('benchmarkHashModes')) || DEFAULT_BENCHMARK_MODES,
+    wordlistModes: parseModeList(await read('benchmarkWordlistModes')) || [],
+  };
+}
+
+async function configHandler(event, deps = {}) {
+  const d = resolveDeps(deps);
+  const { modes, wordlistModes } = await effectiveModes(d);
+  return respond(d.env, event, 200, { modes, wordlistModes, defaultModes: DEFAULT_BENCHMARK_MODES });
+}
+
+async function missesHandler(event, deps = {}) {
+  const d = resolveDeps(deps);
+  const misses = (await d.store.getMisses()) || [];
+  return respond(d.env, event, 200, misses.slice().sort((a, b) => b.count - a.count));
+}
+
+// GET sub-route from the path suffix; anything unrecognised is status (the original behavior).
+function getRoute(event) {
+  const p = String((event && (event.path || event.resource)) || '').replace(/\/+$/, '');
+  if (/\/config$/.test(p)) return 'config';
+  if (/\/misses$/.test(p)) return 'misses';
+  return 'status';
+}
+
 async function handler(event, deps = {}) {
-  // One Lambda serves both routes (the API Gateway helper maps one lambda per integration):
-  // GET /benchmark/status is dispatched to statusHandler here.
-  if (event && event.httpMethod === 'GET') return statusHandler(event, deps);
+  // One Lambda serves all routes (the API Gateway helper maps one lambda per integration):
+  // GETs are routed by path suffix to status | config | misses.
+  if (event && event.httpMethod === 'GET') {
+    const route = getRoute(event);
+    if (route === 'config') return configHandler(event, deps);
+    if (route === 'misses') return missesHandler(event, deps);
+    return statusHandler(event, deps);
+  }
   const d = resolveDeps(deps);
   const { env } = d;
   const reply = (code, body) => respond(env, event, code, body);
@@ -209,8 +245,7 @@ async function handler(event, deps = {}) {
   const runHours = (Number(env.benchmarkTypicalRunMinutes) || 45) / 60;
 
   // Admin-curated mode lists (read once). A read failure never fails the launch.
-  const modes = parseModeList(await safe(() => d.readSetting('benchmarkHashModes'))) || DEFAULT_BENCHMARK_MODES;
-  const wordlistModes = parseModeList(await safe(() => d.readSetting('benchmarkWordlistModes'))) || [];
+  const { modes, wordlistModes } = await effectiveModes(d);
 
   let catalog;
   try {

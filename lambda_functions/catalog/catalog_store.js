@@ -6,6 +6,7 @@
 const PK = 'catalog';
 
 const SPEEDS_PREFIX = 'speeds:';
+const MISS_PREFIX = 'benchmark-miss:';
 const RUN_PREFIX = 'benchrun:';
 const ACTIVE_PK = 'benchrun:active';
 const TERMINAL_STATES = new Set(['results-in', 'failed', 'stale']);
@@ -77,6 +78,32 @@ function createStore(getClient) {
       return out;
     },
 
+    // Campaign hash-modes missing from the curated benchmark list: per-mode items
+    // { pk: "benchmark-miss:<mode>", count: N, lastSeen: N } (atomic-ADD shape).
+    // Returns [{ mode, count, lastSeen }] (unsorted).
+    async getMisses() {
+      const out = [];
+      let startKey;
+      do {
+        const params = {
+          TableName: process.env.catalogTable,
+          FilterExpression: 'begins_with(pk, :p)',
+          ExpressionAttributeValues: { ':p': { S: MISS_PREFIX } },
+        };
+        if (startKey) params.ExclusiveStartKey = startKey;
+        const res = await getClient().scan(params).promise();
+        for (const item of res.Items || []) {
+          out.push({
+            mode: Number(item.pk.S.slice(MISS_PREFIX.length)),
+            count: Number(item.count && item.count.N) || 0,
+            lastSeen: Number(item.lastSeen && item.lastSeen.N) || 0,
+          });
+        }
+        startKey = res.LastEvaluatedKey;
+      } while (startKey);
+      return out;
+    },
+
     // Benchmark run status: pk = "benchrun:<runId>", plus a single
     // "benchrun:active" pointer item holding { runId } (runId null = none).
     // state 'launched' is active; 'results-in' | 'failed' | 'stale' are terminal.
@@ -127,6 +154,7 @@ module.exports = {
   getSpeeds: defaultStore.getSpeeds,
   putSpeeds: defaultStore.putSpeeds,
   listSpeeds: defaultStore.listSpeeds,
+  getMisses: defaultStore.getMisses,
   putRunStatus: defaultStore.putRunStatus,
   getRunStatus: defaultStore.getRunStatus,
   setActiveRun: defaultStore.setActiveRun,

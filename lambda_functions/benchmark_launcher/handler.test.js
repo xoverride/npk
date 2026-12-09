@@ -199,6 +199,57 @@ test('handler dispatches GET to statusHandler and keeps POST on the launch path'
   assert.match(post.body, /types must be a non-empty array/);
 });
 
+test('GET /benchmark/misses returns misses sorted by count descending', async () => {
+  const m = makeDeps();
+  m.store.getMisses = async () => [
+    { mode: 1000, count: 1, lastSeen: 5 },
+    { mode: 5600, count: 3, lastSeen: 9 },
+    { mode: 0, count: 2, lastSeen: 7 },
+  ];
+  const res = await handler({ httpMethod: 'GET', path: '/benchmark/misses', headers: {} }, m.deps);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(JSON.parse(res.body), [
+    { mode: 5600, count: 3, lastSeen: 9 },
+    { mode: 0, count: 2, lastSeen: 7 },
+    { mode: 1000, count: 1, lastSeen: 5 },
+  ]);
+});
+
+test('GET /benchmark/misses with no items returns []', async () => {
+  const m = makeDeps();
+  m.store.getMisses = async () => [];
+  const res = await handler({ httpMethod: 'GET', path: '/benchmark/misses', headers: {} }, m.deps);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(JSON.parse(res.body), []);
+});
+
+test('GET /benchmark/config returns effective and default mode lists', async () => {
+  const settings = { benchmarkHashModes: '1000, 5600', benchmarkWordlistModes: '0,100' };
+  const m = makeDeps({ readSetting: async (k) => settings[k] || null });
+  const res = await handler({ httpMethod: 'GET', path: '/benchmark/config', headers: {} }, m.deps);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(JSON.parse(res.body), {
+    modes: [1000, 5600], wordlistModes: [0, 100], defaultModes: DEFAULT_BENCHMARK_MODES,
+  });
+});
+
+test('GET /benchmark/config falls back to defaults when settings are absent or fail', async () => {
+  const m = makeDeps({ readSetting: async () => { throw new Error('boom'); } });
+  const res = await handler({ httpMethod: 'GET', path: '/benchmark/config', headers: {} }, m.deps);
+  assert.deepEqual(JSON.parse(res.body), {
+    modes: DEFAULT_BENCHMARK_MODES, wordlistModes: [], defaultModes: DEFAULT_BENCHMARK_MODES,
+  });
+});
+
+test('GET /benchmark/status still returns run or idle', async () => {
+  const m = makeDeps();
+  const idle = await handler({ httpMethod: 'GET', path: '/benchmark/status', headers: {} }, m.deps);
+  assert.deepEqual(JSON.parse(idle.body), { state: 'idle' });
+  m.setActive({ runId: 'r1', state: 'launched', types: ['g5.xlarge'], region: 'us-east-1', logPrefix: 'benchmarks/', startedAt: 5 });
+  const run = await handler({ httpMethod: 'GET', path: '/benchmark/status', headers: {} }, m.deps);
+  assert.equal(JSON.parse(run.body).runId, 'r1');
+});
+
 test('statusHandler returns active run state and logPrefix', async () => {
   const m = makeDeps();
   m.setActive({ runId: 'r9', state: 'launched', types: ['g5.xlarge'], region: 'us-east-1', logPrefix: 'benchmarks/', startedAt: 5 });

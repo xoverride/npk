@@ -76,6 +76,27 @@ test('listSpeeds returns a {type: obj} map of speeds: items only', async () => {
   assert.equal(d.scanParams.ExpressionAttributeValues[':p'].S, 'speeds:');
 });
 
+test('getMisses reads benchmark-miss: items across pages as [{mode,count,lastSeen}]', async () => {
+  process.env.catalogTable = 'tbl';
+  const calls = [];
+  const mk = (mode, c, t) => ({ pk: { S: 'benchmark-miss:' + mode }, count: { N: String(c) }, lastSeen: { N: String(t) } });
+  const client = {
+    scan: (p) => ({ promise: async () => {
+      calls.push(p);
+      if (!p.ExclusiveStartKey) return { Items: [mk(1000, 3, 170)], LastEvaluatedKey: { pk: { S: 'benchmark-miss:1000' } } };
+      return { Items: [mk(5600, 1, 180)] };
+    } }),
+  };
+  const store = createStore(() => client);
+  assert.deepEqual(await store.getMisses(), [
+    { mode: 1000, count: 3, lastSeen: 170 },
+    { mode: 5600, count: 1, lastSeen: 180 },
+  ]);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].ExpressionAttributeValues[':p'].S, 'benchmark-miss:');
+  assert.match(calls[0].FilterExpression, /begins_with\(\s*pk\s*,\s*:p\s*\)/);
+});
+
 test('listSpeeds follows LastEvaluatedKey across pages and returns the union', async () => {
   process.env.catalogTable = 'tbl';
   const calls = [];
