@@ -23,6 +23,7 @@ lambda_functions/execute_campaign/catalog_store.js
 lambda_functions/create_campaign/catalog.js
 lambda_functions/create_campaign/catalog_core.js
 lambda_functions/create_campaign/catalog_store.js
+lambda_functions/create_campaign/benchmark_config.js
 lambda_functions/benchmark_launcher/catalog.js
 lambda_functions/benchmark_launcher/catalog_core.js
 lambda_functions/benchmark_launcher/catalog_store.js

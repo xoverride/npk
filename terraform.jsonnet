@@ -149,6 +149,44 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 							}
   						}
   					}
+  				}, {
+  					pathPart: "config",
+  					methods: {
+  						GET: {
+  							lambdaIntegration: "benchmark_launcher",
+  							parameters: {
+  								authorization: "AWS_IAM"
+  							}
+  						},
+  						OPTIONS: {
+  							optionsIntegration: true,
+  							parameters: {
+		  						authorization: "NONE",
+		  						request_parameters: {
+									"method.request.path.proxy": true
+								}
+							}
+  						}
+  					}
+  				}, {
+  					pathPart: "misses",
+  					methods: {
+  						GET: {
+  							lambdaIntegration: "benchmark_launcher",
+  							parameters: {
+  								authorization: "AWS_IAM"
+  							}
+  						},
+  						OPTIONS: {
+  							optionsIntegration: true,
+  							parameters: {
+		  						authorization: "NONE",
+		  						request_parameters: {
+									"method.request.path.proxy": true
+								}
+							}
+  						}
+  					}
   				}]
   			}, {
   				pathPart: "userproxy",
@@ -575,6 +613,10 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 			resources: [
 				"${aws_dynamodb_table.gpu_catalog.arn}"
 			]
+		},{
+			sid: "ddbSettings",
+			actions: ["dynamodb:GetItem"],
+			resources: ["${aws_dynamodb_table.settings.arn}"]
 		}]
 	}),
 	'lambda-benchmark_launcher.tf.json': lambda.lambda_function("benchmark_launcher", {
@@ -587,6 +629,7 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 		environment: {
 			variables: {
 				catalogTable: "${aws_dynamodb_table.gpu_catalog.name}",
+				settingsTable: "${aws_dynamodb_table.settings.name}",
 				catalogTtl: "86400",
 				useRegions: std.manifestJsonEx(catalogRegions, ""),
 				www_dns_names: settings.wwwEndpoint,
@@ -718,6 +761,7 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 			variables: {
 
 				catalogTable: "${aws_dynamodb_table.gpu_catalog.name}",
+				settingsTable: "${aws_dynamodb_table.settings.name}",
 				catalogTtl: "86400",
 				useRegions: std.manifestJsonEx(catalogRegions, ""),
 				www_dns_names: settings.wwwEndpoint,
@@ -784,11 +828,16 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 			sid: "catalogDdb",
 			actions: [
 				"dynamodb:GetItem",
-				"dynamodb:PutItem"
+				"dynamodb:PutItem",
+				"dynamodb:UpdateItem"
 			],
 			resources: [
 				"${aws_dynamodb_table.gpu_catalog.arn}"
 			]
+		},{
+			sid: "settingsRead",
+			actions: ["dynamodb:GetItem"],
+			resources: ["${aws_dynamodb_table.settings.arn}"]
 		},{
 			sid: "adminGetUser",
 			actions: [
@@ -1392,7 +1441,7 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 					},
 					provisioner: [{
 						"local-exec": {
-							command: "cp \"%(p)s/lambda_functions/catalog/main.js\" \"%(p)s/lambda_functions/create_campaign/catalog.js\" && cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/create_campaign/\"" % { p: sonnetry.path() }
+							command: "cp \"%(p)s/lambda_functions/catalog/main.js\" \"%(p)s/lambda_functions/create_campaign/catalog.js\" && cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/create_campaign/\" && cp \"%(p)s/lambda_functions/benchmark_launcher/benchmark_config.js\" \"%(p)s/lambda_functions/create_campaign/benchmark_config.js\"" % { p: sonnetry.path() }
 						}
 					}]
 				},
