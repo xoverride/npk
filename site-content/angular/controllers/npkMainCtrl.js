@@ -3043,8 +3043,9 @@ angular
     // Display-only mirror of the backend cheapest-first admission control.
     // Memoized on its inputs so ng-repeat over the result does not re-digest forever.
     // NOTE: total cap is an ADMISSION gate on a ~45-min estimate, not a hard spend ceiling.
-    // The only live money stop is the per-instance cap (MaxCost tag enforced by spot_monitor);
-    // fleets may run up to 6h, so worst-case actual total ~= launched count x per-instance cap.
+    // Each instance is bounded by the per-instance cap two ways: the launcher clamps the fleet
+    // lifetime (ValidUntil) to ~ perInstanceCap/rate, and spot_monitor terminates on the MaxCost
+    // tag. Worst-case actual total ~= launched count x per-instance cap.
     // The preview prices each type at the cheapest AZ while the backend prices at the max AZ,
     // so this preview is a lower bound; the server's post-launch summary is authoritative.
     var previewKey = null, previewVal = { launched: [], skipped: [], estimatedTotal: 0, selectedCount: 0 };

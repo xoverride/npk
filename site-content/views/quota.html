@@ -64,7 +64,7 @@
               <b>Will launch {{ benchmarkPreview().launched.length }} of {{ benchmarkPreview().selectedCount }}</b>
               &mdash; est. ${{ benchmarkPreview().estimatedTotal }} of ${{ benchmarkTotalCap }} cap
               <br>
-              <small>Lower-bound estimate: assumes ~45 min/run at the cheapest AZ price; instances may run up to 6h. The total cap limits what is ADMITTED on this estimate &mdash; it is NOT a hard spend ceiling. The hard limit is the per-instance cap (${{ benchmarkPerInstanceCap }} each), enforced live; actual total can reach launched count &times; per-instance cap. The server decides the final set and its post-launch summary is authoritative.</small>
+              <small>Lower-bound estimate: assumes ~45 min/run at the cheapest AZ price. The total cap limits what is ADMITTED on this estimate &mdash; it is NOT a hard spend ceiling. Each instance is bounded by the per-instance cap (${{ benchmarkPerInstanceCap }} each) two ways: its lifetime is clamped to roughly that budget at the measured spot rate, and spot_monitor terminates it if it still exceeds the cap. Worst-case total &asymp; launched count &times; per-instance cap. The server decides the final set and its post-launch summary is authoritative.</small>
               <ul class="mb-1">
                 <li ng-repeat="l in benchmarkPreview().launched">
                   {{ l.type }} &middot; {{ l.region || 'default region' }} &middot; ${{ l.pricePerHr }}/hr &middot; ~${{ l.estCost }}

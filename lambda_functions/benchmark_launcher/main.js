@@ -16,9 +16,19 @@ const fs = require('fs');
 
 // Tunable: the WORDLIST sweep is the long pole. Env benchmarkMaxRunSeconds overrides.
 const DEFAULT_MAX_RUN_SECONDS = 6 * 3600;
-// Per-hour SpotPrice cap (USD) on every benchmark fleet; env benchmarkMaxSpotPrice overrides.
-// No clean per-type on-demand price source in the catalog, so one GPU-appropriate ceiling.
+// Floor on a budget-clamped fleet lifetime: a benchmark needs time to boot, install, and run at
+// least the mask sweep. A tiny per-instance cap divided by a high spot rate must not expire the
+// instance before it can produce any result. 20 min; env benchmarkMinRunSeconds overrides.
+const DEFAULT_MIN_RUN_SECONDS = 20 * 60;
+// Hard per-fleet SpotPrice ceiling (USD/hr); env benchmarkMaxSpotPrice overrides. This is the
+// upper bound only — the actual bid is estimate-derived (see BID_MULTIPLIER). A GPU-appropriate
+// ceiling so a bid is never silently clamped below a reasonable spike allowance.
 const DEFAULT_MAX_SPOT_PRICE = '50.00';
+// Per-fleet spot bid = measured spot price x this multiplier, floored, then capped at the ceiling.
+// Mirrors execute_campaign's `rate x 2` bid: rides out normal price fluctuation without bidding
+// 200x the rate. Spot still bills the market price, not the bid; this bounds spike exposure.
+const BID_MULTIPLIER = 2;
+const BID_FLOOR = '0.05'; // never bid below this (tiny-price types / thin history)
 const LOG_PREFIX = 'benchmarks/';
 
 function respond(env, event, statusCode, body) {
@@ -104,7 +114,7 @@ function admit(items, { totalCap, perInstanceCap, quotaRemaining }) {
     if ((remaining[key] || 0) < it.vcpu) { skipped.push({ type: it.type, reason: 'quota' }); continue; }
     remaining[key] -= it.vcpu;
     total += it.estCost;
-    launched.push({ type: it.type, region: it.region, estCost: it.estCost, vcpu: it.vcpu });
+    launched.push({ type: it.type, region: it.region, estCost: it.estCost, vcpu: it.vcpu, price: it.price });
   }
   return { launched, skipped };
 }
@@ -215,6 +225,7 @@ async function handler(event, deps = {}) {
   // older than the max run time is marked stale so it cannot block launches forever.
   const now = d.now();
   const maxRun = Number(env.benchmarkMaxRunSeconds) || DEFAULT_MAX_RUN_SECONDS;
+  const MIN_RUN_SECONDS = Number(env.benchmarkMinRunSeconds) || DEFAULT_MIN_RUN_SECONDS;
   const active = await d.store.getActiveRun();
   if (active) {
     if (active.startedAt && now - active.startedAt > maxRun) {
@@ -240,7 +251,7 @@ async function handler(event, deps = {}) {
       try {
         const price = Number(await d.spotPriceFor(ec2For(it.region), it.type));
         if (!(price > 0)) throw new Error('bad price');
-        priced.push(Object.assign({}, it, { estCost: round4(price * runHours) }));
+        priced.push(Object.assign({}, it, { price, estCost: round4(price * runHours) }));
       } catch (e) {
         console.log(`spot price lookup failed for ${it.type} in ${it.region}`, e);
         unpriced.push({ type: it.type, reason: 'price-unavailable' });
@@ -253,14 +264,24 @@ async function handler(event, deps = {}) {
     }
 
     const subnetsByRegion = {};
-    for (const { type, region } of admission.launched) {
+    for (const { type, region, price } of admission.launched) {
       const ec2 = ec2For(region);
       subnetsByRegion[region] = subnetsByRegion[region] || subnetsFor(env, region);
       const architecture = familyFor(catalog, type).architecture || 'x86_64';
       const image = await findImage(ec2, d.amiNameFor(architecture), architecture);
       if (!image.ImageId) return reply(500, 'Unable to find a suitable AMI.');
       const launchSpecifications = buildSpecs({ type, imageId: image.ImageId, template, subnets: subnetsByRegion[region], env, region, maxCost: perInstanceCap });
-      plans.push({ type, region, ec2, launchSpecifications });
+      // Estimate-derived bid (price x multiplier), floored, and capped at the hard ceiling.
+      const bid = Math.min(
+        Math.max(price * BID_MULTIPLIER, Number(BID_FLOOR)),
+        Number(maxSpotPrice) || Number(DEFAULT_MAX_SPOT_PRICE));
+      // Budget-clamped lifetime: stop no later than when this instance would spend perInstanceCap
+      // at the measured rate, and never beyond the absolute watchdog (maxRun). Mirrors
+      // execute_campaign's duration clamp; makes the per-instance cap a live time bound, not
+      // monitor-only. Floor so a thin-price lookup can't produce a near-zero lifetime.
+      const budgetSeconds = Math.floor((perInstanceCap / price) * 3600);
+      const fleetSeconds = Math.max(Math.min(maxRun, budgetSeconds), MIN_RUN_SECONDS);
+      plans.push({ type, region, ec2, launchSpecifications, bid: bid.toFixed(4), fleetSeconds });
     }
   } catch (e) {
     console.log('launch preparation failed', e);
@@ -278,7 +299,7 @@ async function handler(event, deps = {}) {
   // and results arriving early can find the run. Any throw below marks it 'failed'.
   await d.store.putRunStatus(runId, record);
   try {
-    for (const { type, ec2, launchSpecifications } of plans) {
+    for (const { type, ec2, launchSpecifications, bid, fleetSeconds } of plans) {
       try {
         await ec2.requestSpotFleet({
           SpotFleetRequestConfig: {
@@ -286,13 +307,13 @@ async function handler(event, deps = {}) {
             IamFleetRole: env.iamFleetRole,
             InstanceInterruptionBehavior: 'terminate',
             LaunchSpecifications: launchSpecifications,
-            SpotPrice: maxSpotPrice,
+            SpotPrice: bid,
             TargetCapacity: 1,
             ReplaceUnhealthyInstances: false,
             TerminateInstancesWithExpiration: true,
             Type: 'request',
             ValidFrom: now,
-            ValidUntil: now + maxRun,
+            ValidUntil: now + fleetSeconds,
           },
         }).promise();
       } catch (e) {

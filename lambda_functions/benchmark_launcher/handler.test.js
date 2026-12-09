@@ -127,15 +127,50 @@ test('fleet launch failure marks the run failed so it does not block', async () 
   assert.equal(m.runs.run1.state, 'failed');
 });
 
-test('fleet request carries a SpotPrice cap, env-overridable', async () => {
+test('fleet bid is estimate-derived (price x 2), not the flat ceiling', async () => {
+  // Mock spotPriceFor = 0.5/hr => bid = 0.5 * 2 = 1.0000, well under the $50 ceiling.
   const m = makeDeps();
   await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
-  assert.equal(m.fleets[0].SpotFleetRequestConfig.SpotPrice, DEFAULT_MAX_SPOT_PRICE);
+  assert.equal(m.fleets[0].SpotFleetRequestConfig.SpotPrice, '1.0000');
   assert.equal(typeof m.fleets[0].SpotFleetRequestConfig.SpotPrice, 'string');
-  const m2 = makeDeps();
-  m2.deps.env.benchmarkMaxSpotPrice = '7.5';
+  assert.notEqual(m.fleets[0].SpotFleetRequestConfig.SpotPrice, DEFAULT_MAX_SPOT_PRICE);
+});
+
+test('fleet bid is capped at the hard ceiling and floored', async () => {
+  // Admitted but bids above the ceiling: rate 9 -> bid 18, clamped to ceiling 10.
+  // estCost 9*0.75=6.75, so raise perInstanceCap to admit it.
+  const hi = makeDeps({ spotPriceFor: async () => 9 });
+  hi.deps.env.benchmarkDefaultPerInstanceCap = '7';
+  hi.deps.env.benchmarkMaxSpotPrice = '10';
+  await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), hi.deps);
+  assert.equal(hi.fleets[0].SpotFleetRequestConfig.SpotPrice, '10.0000'); // min(18, ceiling 10)
+
+  // Tiny price floored: rate 0.01 -> bid 0.02 -> floored to 0.05.
+  const lo = makeDeps({ spotPriceFor: async () => 0.01 });
+  await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), lo.deps);
+  assert.equal(lo.fleets[0].SpotFleetRequestConfig.SpotPrice, '0.0500'); // max(0.02, floor 0.05)
+});
+
+test('fleet ValidUntil is budget-clamped to perInstanceCap / rate, under the watchdog, above the floor', async () => {
+  // Default rate 0.5/hr, cap 5 => budget allows 10h, but the 6h watchdog wins.
+  const m = makeDeps();
+  await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
+  assert.equal(m.fleets[0].SpotFleetRequestConfig.ValidUntil, 1000000 + 6 * 3600);
+
+  // High rate makes the budget bind before the watchdog: cap 5 / rate 5 = 1h = 3600s.
+  const m2 = makeDeps({ spotPriceFor: async () => 5 });
+  m2.deps.env.benchmarkDefaultPerInstanceCap = '5'; // estCost 5*0.75=3.75 <= 5 -> admitted
+  m2.deps.env.benchmarkMaxSpotPrice = '20';
   await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m2.deps);
-  assert.equal(m2.fleets[0].SpotFleetRequestConfig.SpotPrice, '7.5');
+  assert.equal(m2.fleets[0].SpotFleetRequestConfig.ValidUntil, 1000000 + 3600);
+
+  // Budget below the MIN_RUN floor is floored: rate 1, cap 1 => budget 3600s, but floor 5400 wins.
+  const m3 = makeDeps({ spotPriceFor: async () => 1 });
+  m3.deps.env.benchmarkDefaultPerInstanceCap = '1'; // estCost 0.75 <= 1 -> admitted
+  m3.deps.env.benchmarkMinRunSeconds = '5400';
+  m3.deps.env.benchmarkMaxSpotPrice = '20';
+  await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m3.deps);
+  assert.equal(m3.fleets[0].SpotFleetRequestConfig.ValidUntil, 1000000 + 5400);
 });
 
 test('throw during AMI/family resolution does not strand an active run', async () => {
