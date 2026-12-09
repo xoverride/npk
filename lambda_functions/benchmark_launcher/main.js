@@ -20,6 +20,12 @@ const DEFAULT_MAX_RUN_SECONDS = 6 * 3600;
 // least the mask sweep. A tiny per-instance cap divided by a high spot rate must not expire the
 // instance before it can produce any result. 20 min; env benchmarkMinRunSeconds overrides.
 const DEFAULT_MIN_RUN_SECONDS = 20 * 60;
+// Boot/setup buffer added to a budget-clamped lifetime. The budget assumes the measured rate, but
+// an instance admitted near the per-instance cap boundary gets a lifetime ~= its run estimate, with
+// no slack for boot + driver/hashcat install before the benchmark even starts. Without this, a
+// near-boundary instance can be expiration-terminated mid-run, costing money for no result. Still
+// capped by the watchdog. 10 min; env benchmarkBootBufferSeconds overrides.
+const DEFAULT_BOOT_BUFFER_SECONDS = 10 * 60;
 // Hard per-fleet SpotPrice ceiling (USD/hr); env benchmarkMaxSpotPrice overrides. This is the
 // upper bound only — the actual bid is estimate-derived (see BID_MULTIPLIER). A GPU-appropriate
 // ceiling so a bid is never silently clamped below a reasonable spike allowance.
@@ -226,6 +232,8 @@ async function handler(event, deps = {}) {
   const now = d.now();
   const maxRun = Number(env.benchmarkMaxRunSeconds) || DEFAULT_MAX_RUN_SECONDS;
   const MIN_RUN_SECONDS = Number(env.benchmarkMinRunSeconds) || DEFAULT_MIN_RUN_SECONDS;
+  const BOOT_BUFFER_SECONDS = env.benchmarkBootBufferSeconds !== undefined
+    ? Number(env.benchmarkBootBufferSeconds) : DEFAULT_BOOT_BUFFER_SECONDS;
   const active = await d.store.getActiveRun();
   if (active) {
     if (active.startedAt && now - active.startedAt > maxRun) {
@@ -279,7 +287,9 @@ async function handler(event, deps = {}) {
       // at the measured rate, and never beyond the absolute watchdog (maxRun). Mirrors
       // execute_campaign's duration clamp; makes the per-instance cap a live time bound, not
       // monitor-only. Floor so a thin-price lookup can't produce a near-zero lifetime.
-      const budgetSeconds = Math.floor((perInstanceCap / price) * 3600);
+      // Add a boot/setup buffer so a near-boundary instance isn't expiration-killed before its
+      // run completes (the budget assumes pure run time at the measured rate). Watchdog still caps.
+      const budgetSeconds = Math.floor((perInstanceCap / price) * 3600) + BOOT_BUFFER_SECONDS;
       const fleetSeconds = Math.max(Math.min(maxRun, budgetSeconds), MIN_RUN_SECONDS);
       plans.push({ type, region, ec2, launchSpecifications, bid: bid.toFixed(4), fleetSeconds });
     }

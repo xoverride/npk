@@ -157,17 +157,19 @@ test('fleet ValidUntil is budget-clamped to perInstanceCap / rate, under the wat
   await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
   assert.equal(m.fleets[0].SpotFleetRequestConfig.ValidUntil, 1000000 + 6 * 3600);
 
-  // High rate makes the budget bind before the watchdog: cap 5 / rate 5 = 1h = 3600s.
+  // High rate makes the budget bind before the watchdog: cap 5 / rate 5 = 1h = 3600s, + 600s boot buffer.
   const m2 = makeDeps({ spotPriceFor: async () => 5 });
   m2.deps.env.benchmarkDefaultPerInstanceCap = '5'; // estCost 5*0.75=3.75 <= 5 -> admitted
   m2.deps.env.benchmarkMaxSpotPrice = '20';
+  m2.deps.env.benchmarkBootBufferSeconds = '600';
   await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m2.deps);
-  assert.equal(m2.fleets[0].SpotFleetRequestConfig.ValidUntil, 1000000 + 3600);
+  assert.equal(m2.fleets[0].SpotFleetRequestConfig.ValidUntil, 1000000 + 3600 + 600);
 
-  // Budget below the MIN_RUN floor is floored: rate 1, cap 1 => budget 3600s, but floor 5400 wins.
+  // Budget (3600 + 600 buffer = 4200) below the MIN_RUN floor is floored: floor 5400 wins.
   const m3 = makeDeps({ spotPriceFor: async () => 1 });
   m3.deps.env.benchmarkDefaultPerInstanceCap = '1'; // estCost 0.75 <= 1 -> admitted
   m3.deps.env.benchmarkMinRunSeconds = '5400';
+  m3.deps.env.benchmarkBootBufferSeconds = '600';
   m3.deps.env.benchmarkMaxSpotPrice = '20';
   await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m3.deps);
   assert.equal(m3.fleets[0].SpotFleetRequestConfig.ValidUntil, 1000000 + 5400);
