@@ -70,6 +70,31 @@ test('countMissIfUnlisted: records unlisted, skips listed, fail-open on errors',
   await assert.doesNotReject(countMissIfUnlisted(null, {}, 99999));
 });
 
+test('I-1: hung ddb does not delay caller past the bound and does not throw', async () => {
+  const { countMissIfUnlisted } = require('./benchmark_miss');
+  const hang = () => ({ promise: () => new Promise(() => {}) });
+  const hungGet = { getItem: hang, updateItem: hang };
+  const t0 = Date.now();
+  await assert.doesNotReject(countMissIfUnlisted(hungGet, { catalogTable: 'cat', settingsTable: 's' }, 99999, { timeoutMs: 100 }));
+  assert.ok(Date.now() - t0 < 1000, 'returned within bound');
+  // Settings read fine, write hangs.
+  const hungWrite = {
+    getItem: () => ({ promise: () => Promise.resolve({}) }),
+    updateItem: hang,
+  };
+  const t1 = Date.now();
+  await countMissIfUnlisted(hungWrite, { catalogTable: 'cat', settingsTable: 's' }, 99999, { timeoutMs: 100 });
+  assert.ok(Date.now() - t1 < 1000);
+});
+
+test('I-2: config module unavailable -> resolves, records nothing', async () => {
+  const { countMissIfUnlisted } = require('./benchmark_miss');
+  const ddb = fakeDdb();
+  await assert.doesNotReject(countMissIfUnlisted(ddb, { catalogTable: 'cat', settingsTable: 's' }, 99999, { loadConfig: () => null }));
+  assert.equal(ddb.calls.length, 0);
+  assert.equal(await require('./benchmark_miss').readModeList(ddb, 's', null), null);
+});
+
 test('readModeList: falls back to default when settingsTable unset', async () => {
   const ddb = fakeDdb();
   assert.deepEqual(await readModeList(ddb, undefined), DEFAULT_BENCHMARK_MODES);

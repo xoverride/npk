@@ -8,13 +8,19 @@
 // benchmark_config.js is staged next to this file at deploy time (canonical copy:
 // lambda_functions/benchmark_launcher/benchmark_config.js). The fallback keeps a
 // single source of truth for local runs/tests.
-let benchmarkConfig;
-try {
-  benchmarkConfig = require('./benchmark_config');
-} catch (_err) {
-  benchmarkConfig = require('../benchmark_launcher/benchmark_config');
+// Loaded lazily and non-throwing: if neither copy is present (staging regression)
+// this returns null and the miss counter silently does nothing.
+function loadConfig() {
+  for (const p of ['./benchmark_config', '../benchmark_launcher/benchmark_config']) {
+    try {
+      return require(p);
+    } catch (_err) { /* try next */ }
+  }
+  console.log('benchmark_config unavailable; miss counting disabled');
+  return null;
 }
-const { DEFAULT_BENCHMARK_MODES, parseModeList } = benchmarkConfig;
+
+const DEFAULT_TIMEOUT_MS = 1500;
 
 const MISS_PREFIX = 'benchmark-miss:';
 
@@ -42,7 +48,10 @@ async function recordMissSafe(ddb, table, mode, nowSeconds) {
 }
 
 // Current mask mode list from the Settings table; default on any problem.
-async function readModeList(ddb, settingsTable) {
+// Returns null when the config module is unavailable.
+async function readModeList(ddb, settingsTable, cfg = loadConfig()) {
+  if (!cfg) return null;
+  const { DEFAULT_BENCHMARK_MODES, parseModeList } = cfg;
   try {
     if (!settingsTable) return DEFAULT_BENCHMARK_MODES;
     const res = await ddb.getItem({
@@ -63,18 +72,36 @@ async function readModeList(ddb, settingsTable) {
   }
 }
 
-// Full fail-open step used by create_campaign.
-async function countMissIfUnlisted(ddb, env, hashType) {
-  try {
-    const mode = Number(hashType);
-    if (!Number.isInteger(mode)) return;
-    const modeList = await readModeList(ddb, env.settingsTable);
-    if (shouldCountMiss(mode, modeList)) {
-      await recordMissSafe(ddb, env.catalogTable, mode, Math.floor(Date.now() / 1000));
-    }
-  } catch (e) {
-    console.log('benchmark miss-count failed', e);
+async function countMiss(ddb, env, hashType, cfg) {
+  const mode = Number(hashType);
+  if (!Number.isInteger(mode)) return;
+  const modeList = await readModeList(ddb, env.settingsTable, cfg);
+  if (modeList && shouldCountMiss(mode, modeList)) {
+    await recordMissSafe(ddb, env.catalogTable, mode, Math.floor(Date.now() / 1000));
   }
 }
 
-module.exports = { shouldCountMiss, recordMiss, recordMissSafe, readModeList, countMissIfUnlisted };
+// Full fail-open, latency-bounded step used by create_campaign. Never throws and
+// never takes longer than opts.timeoutMs (default 1500ms); a timeout just skips the miss.
+async function countMissIfUnlisted(ddb, env, hashType, opts = {}) {
+  const timeoutMs = opts.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : opts.timeoutMs;
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      console.log('benchmark miss-count timed out; skipping');
+      resolve();
+    }, timeoutMs);
+  });
+  try {
+    const cfg = opts.loadConfig ? opts.loadConfig() : loadConfig();
+    await Promise.race([countMiss(ddb, env || {}, hashType, cfg).catch((e) => {
+      console.log('benchmark miss-count failed', e);
+    }), timeout]);
+  } catch (e) {
+    console.log('benchmark miss-count failed', e);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+module.exports = { shouldCountMiss, recordMiss, recordMissSafe, readModeList, countMissIfUnlisted, loadConfig };
