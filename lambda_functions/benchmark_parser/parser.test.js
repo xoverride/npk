@@ -67,3 +67,28 @@ t.test('parseBenchmark returns null hashcatVersion when absent', () => {
   assert.equal(out.hashcatVersion, null);
   assert.equal(out.wordlist['0'], 8e9);
 });
+
+t.test('parseMask handles single-mode "Hashmode: N - Name" headers (hashcat -b -m N)', () => {
+  const text = [
+    'hashcat (v7.0.0) starting',
+    '',
+    'Hashmode: 1000 - NTLM',
+    '',
+    'Speed.#01........:  1000.0 MH/s (1ms) @ Accel:1',
+    'Speed.#02........:  3000.0 MH/s (1ms) @ Accel:1',
+    'Speed.#*.........:  4000.0 MH/s',
+    '',
+    'Hashmode: 0 - MD5',
+    '',
+    'Speed.#01........:   2.0 GH/s (1ms) @ Accel:1',
+    '',
+  ].join('\n');
+  const out = parseMask(text);
+  assert.equal(out['1000'], 2e9);
+  assert.equal(out['0'], 2e9);
+});
+
+t.test('parseMask still handles "* Hash-Mode N (Name)" after normalization', () => {
+  const out = parseMask('* Hash-Mode 0 (MD5)\n-------------\n\nSpeed.#01........: 100 H/s \n');
+  assert.equal(out['0'], 100);
+});

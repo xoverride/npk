@@ -2,7 +2,15 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { handler, statusHandler, admit, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES } = require('./main');
+const { handler, statusHandler, admit, decodeSettingValue, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES } = require('./main');
+
+test('decodeSettingValue: numeric list {L:[{N}]} decodes to comma string, and drives {{MODES}}', async () => {
+  const raw = decodeSettingValue({ L: [{ N: '1000' }, { N: '5600' }] });
+  assert.equal(raw, '1000,5600');
+  assert.equal(decodeSettingValue({ L: [{ S: '0' }, { N: '1000' }] }), '0,1000');
+  assert.equal(decodeSettingValue({ S: '1,2' }), '1,2');
+  assert.equal(decodeSettingValue(undefined), null);
+});
 const { validateInstanceAndRegion } = require('../create_campaign/validate');
 
 const catalog = {

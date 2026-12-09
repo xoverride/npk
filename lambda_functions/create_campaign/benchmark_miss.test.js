@@ -115,3 +115,12 @@ test('readModeList: parses admin setting', async () => {
   };
   assert.deepEqual(await readModeList(ddb, 'settings'), [1000, 5600]);
 });
+
+test('readModeList: numeric list {L:[{N}]} (SPA JSON array) decodes, not default', async () => {
+  const ddb = {
+    getItem() {
+      return { promise: () => Promise.resolve({ Item: { value: { L: [{ N: '1000' }, { N: '5600' }] } } }) };
+    },
+  };
+  assert.deepEqual(await readModeList(ddb, 'settings'), [1000, 5600]);
+});

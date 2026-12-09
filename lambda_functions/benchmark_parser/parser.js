@@ -38,7 +38,10 @@ function parseChunks(text, separator, skipDashLine) {
 }
 
 function parseMask(text) {
-  return parseChunks(text, 'Hash-Mode ', true);
+  // hashcat -b -m N (single mode) emits "Hashmode: N - Name"; --benchmark-all emits
+  // "* Hash-Mode N (Name)". Normalize the former so one splitter handles both.
+  const normalized = String(text).replace(/^Hashmode:\s*/gm, '* Hash-Mode ');
+  return parseChunks(normalized, 'Hash-Mode ', true);
 }
 
 function parseWordlist(text) {

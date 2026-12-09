@@ -63,7 +63,7 @@ async function readModeList(ddb, settingsTable, cfg = loadConfig()) {
     if (v) {
       if (v.S !== undefined) raw = v.S;
       else if (v.N !== undefined) raw = v.N;
-      else if (Array.isArray(v.L)) raw = v.L.map((e) => e.S).filter((s) => s !== undefined).join(',');
+      else if (Array.isArray(v.L)) raw = v.L.map((e) => (e.S !== undefined ? e.S : e.N)).filter((s) => s !== undefined).join(',');
     }
     return parseModeList(raw) || DEFAULT_BENCHMARK_MODES;
   } catch (e) {

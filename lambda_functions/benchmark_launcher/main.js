@@ -79,11 +79,15 @@ async function readSettingFromTable(env, settingKey) {
     TableName: env.settingsTable,
     Key: { userid: { S: 'admin' }, keyid: { S: `setting:${settingKey}` } },
   }).promise();
-  const v = res && res.Item && res.Item.value;
+  return decodeSettingValue(res && res.Item && res.Item.value);
+}
+
+// Decode a DynamoDB attribute (S, N, or L of S/N members) to a string.
+function decodeSettingValue(v) {
   if (!v) return null;
   if (v.S !== undefined) return v.S;
   if (v.N !== undefined) return v.N;
-  if (Array.isArray(v.L)) return v.L.map((e) => e.S).filter((s) => s !== undefined).join(',');
+  if (Array.isArray(v.L)) return v.L.map((e) => (e.S !== undefined ? e.S : e.N)).filter((s) => s !== undefined).join(',');
   return null;
 }
 
@@ -415,7 +419,7 @@ async function statusHandler(event, deps = {}) {
   return respond(d.env, event, 200, run);
 }
 
-module.exports = { handler, statusHandler, admit, normalizeTypes, spotPriceFor, DEFAULT_MAX_RUN_SECONDS, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES };
+module.exports = { decodeSettingValue, handler, statusHandler, admit, normalizeTypes, spotPriceFor, DEFAULT_MAX_RUN_SECONDS, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES };
 
 // One LaunchSpecification per AZ subnet for this instance type.
 function buildSpecs({ type, imageId, template, subnets, env, region, maxCost, modes, wordlistModes }) {
