@@ -7,6 +7,7 @@ const uuid = require('uuid/v4');
 const accountDetails = JSON.parse(fs.readFileSync('./accountDetails.json', 'ascii'));
 const { refreshIfStale } = require('./catalog');
 const { validateInstanceAndRegion } = require('./validate');
+const { countMissIfUnlisted } = require('./benchmark_miss');
 
 const ddb = new aws.DynamoDB({ region: accountDetails.primaryRegion });
 const s3 = new aws.S3({ region: accountDetails.primaryRegion });
@@ -145,6 +146,9 @@ exports.main = async function(event, context, callback) {
 	}
 
 	verifiedManifest.hashType = campaign.hashType;
+
+	// Usage learning: count hashTypes missing from the curated benchmark list (fail-open).
+	await countMissIfUnlisted(ddb, process.env, campaign.hashType);
 
 	if (parseInt(campaign.instanceCount) < 1) {
 		return respond(400, {}, "instanceCount must be greater than 1", false);
