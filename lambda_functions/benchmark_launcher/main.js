@@ -13,6 +13,7 @@
 // marks the run 'failed'.
 
 const fs = require('fs');
+const { DEFAULT_BENCHMARK_MODES, parseModeList } = require('./benchmark_config');
 
 // Tunable: the WORDLIST sweep is the long pole. Env benchmarkMaxRunSeconds overrides.
 const DEFAULT_MAX_RUN_SECONDS = 6 * 3600;
@@ -64,12 +65,31 @@ function resolveDeps(deps) {
     readUserdata: deps.readUserdata || (() => fs.readFileSync(__dirname + '/benchmark_userdata.sh', 'utf-8')),
     // (ec2, type) -> $/hr. The backend's OWN price; never taken from the client.
     spotPriceFor: deps.spotPriceFor || spotPriceFor,
+    // (settingKey) -> raw admin setting value (string) or null. Reads the Settings table.
+    readSetting: deps.readSetting || ((settingKey) => readSettingFromTable(env, settingKey)),
     now: deps.now || (() => Math.floor(Date.now() / 1000)),
     newRunId: deps.newRunId || (() => require('crypto').randomBytes(8).toString('hex')),
   };
 }
 
-const QUOTA_CODES = { g: 'L-3819A6DF', p: 'L-7212CCBC' };
+// Default readSetting: Settings item {userid:'admin', keyid:'setting:<name>'}; value is S, N, or L of S.
+async function readSettingFromTable(env, settingKey) {
+  const { DynamoDB } = require('aws-sdk');
+  const res = await new DynamoDB().getItem({
+    TableName: env.settingsTable,
+    Key: { userid: { S: 'admin' }, keyid: { S: `setting:${settingKey}` } },
+  }).promise();
+  const v = res && res.Item && res.Item.value;
+  if (!v) return null;
+  if (v.S !== undefined) return v.S;
+  if (v.N !== undefined) return v.N;
+  if (Array.isArray(v.L)) return v.L.map((e) => e.S).filter((s) => s !== undefined).join(',');
+  return null;
+}
+
+const safe = async (fn) => { try { return await fn(); } catch (e) { console.log('setting read failed', e); return null; } };
+
+const QUOTA_CODES ={ g: 'L-3819A6DF', p: 'L-7212CCBC' };
 const DEFAULT_PER_INSTANCE_CAP = 5;
 const DEFAULT_TOTAL_CAP = 30;
 const DEFAULT_MAX_TOTAL_CAP = 100;
@@ -129,8 +149,10 @@ function familyFor(catalog, type) {
   return Object.values((catalog && catalog.families) || {}).find((f) => f.instances && f.instances[type]) || null;
 }
 
-function renderUserdata(template, { type, region, bucket }) {
+function renderUserdata(template, { type, region, bucket, modes, wordlistModes }) {
   return template
+    .split('{{MODES}}').join((modes || []).join(' '))
+    .split('{{WORDLIST_MODES}}').join((wordlistModes || []).join(' '))
     .split('{{INSTANCE_TYPE}}').join(type)
     .split('{{S3_PREFIX}}').join(`${LOG_PREFIX}${type}/`)
     .split('{{REGION}}').join(region)
@@ -185,6 +207,10 @@ async function handler(event, deps = {}) {
     Number(req.totalCap) || Number(env.benchmarkDefaultTotalCap) || DEFAULT_TOTAL_CAP,
     Number(env.benchmarkMaxTotalCap) || DEFAULT_MAX_TOTAL_CAP);
   const runHours = (Number(env.benchmarkTypicalRunMinutes) || 45) / 60;
+
+  // Admin-curated mode lists (read once). A read failure never fails the launch.
+  const modes = parseModeList(await safe(() => d.readSetting('benchmarkHashModes'))) || DEFAULT_BENCHMARK_MODES;
+  const wordlistModes = parseModeList(await safe(() => d.readSetting('benchmarkWordlistModes'))) || [];
 
   let catalog;
   try {
@@ -278,7 +304,7 @@ async function handler(event, deps = {}) {
       const architecture = familyFor(catalog, type).architecture || 'x86_64';
       const image = await findImage(ec2, d.amiNameFor(architecture), architecture);
       if (!image.ImageId) return reply(500, 'Unable to find a suitable AMI.');
-      const launchSpecifications = buildSpecs({ type, imageId: image.ImageId, template, subnets: subnetsByRegion[region], env, region, maxCost: perInstanceCap });
+      const launchSpecifications = buildSpecs({ type, imageId: image.ImageId, template, subnets: subnetsByRegion[region], env, region, maxCost: perInstanceCap, modes, wordlistModes });
       // Estimate-derived bid (price x multiplier), floored, and capped at the hard ceiling.
       const bid = Math.min(
         Math.max(price * BID_MULTIPLIER, Number(BID_FLOOR)),
@@ -354,11 +380,11 @@ async function statusHandler(event, deps = {}) {
   return respond(d.env, event, 200, run);
 }
 
-module.exports = { handler, statusHandler, admit, normalizeTypes, spotPriceFor, DEFAULT_MAX_RUN_SECONDS, DEFAULT_MAX_SPOT_PRICE };
+module.exports = { handler, statusHandler, admit, normalizeTypes, spotPriceFor, DEFAULT_MAX_RUN_SECONDS, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES };
 
 // One LaunchSpecification per AZ subnet for this instance type.
-function buildSpecs({ type, imageId, template, subnets, env, region, maxCost }) {
-  const userData = Buffer.from(renderUserdata(template, { type, region, bucket: env.userdata_bucket })).toString('base64');
+function buildSpecs({ type, imageId, template, subnets, env, region, maxCost, modes, wordlistModes }) {
+  const userData = Buffer.from(renderUserdata(template, { type, region, bucket: env.userdata_bucket, modes, wordlistModes })).toString('base64');
   const specTemplate = {
     ImageId: imageId,
     KeyName: 'npk-key',

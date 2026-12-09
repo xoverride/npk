@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { handler, statusHandler, admit, DEFAULT_MAX_SPOT_PRICE } = require('./main');
+const { handler, statusHandler, admit, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES } = require('./main');
 const { validateInstanceAndRegion } = require('../create_campaign/validate');
 
 const catalog = {
@@ -44,6 +44,7 @@ function makeDeps(over = {}) {
       ec2Factory: () => ec2,
       spotPriceFor: async () => 0.5, // $/hr; x 0.75h = $0.375 per type
       readUserdata: () => 'type={{INSTANCE_TYPE}} prefix={{S3_PREFIX}} region={{REGION}} bucket={{BUCKET}}',
+      readSetting: async () => null,
       env: { subnets: JSON.stringify({ 'us-east-1a': 'subnet-a', 'us-east-1b': 'subnet-b' }), iamFleetRole: 'role', instanceProfile: 'arn:profile', gQuota: 100, pQuota: 100, userdata_bucket: 'ud', useRegions: '["us-east-1"]' },
       now: () => 1000000,
       newRunId: () => 'run1',
@@ -379,4 +380,48 @@ test('price lookup failure fails closed (skipped price-unavailable)', async () =
   assert.equal(res.statusCode, 200);
   assert.deepEqual(caps(res.body).skipped, [{ type: 'g5.2xlarge', reason: 'price-unavailable' }]);
   assert.equal(m.fleets.length, 1);
+});
+
+// --- curated mode lists injected into userdata ---
+const MODES_TPL = 'MODES="{{MODES}}" WORDLIST_MODES="{{WORDLIST_MODES}}"';
+function settingsFake(map) {
+  return async (key) => {
+    const v = map[key];
+    if (v instanceof Error) throw v;
+    return v === undefined ? null : v;
+  };
+}
+async function launchUserdata(readSetting) {
+  const m = makeDeps({ readUserdata: () => MODES_TPL, readSetting });
+  const res = await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
+  assert.equal(res.statusCode, 200);
+  return Buffer.from(m.fleets[0].SpotFleetRequestConfig.LaunchSpecifications[0].UserData, 'base64').toString();
+}
+const DEFAULT_JOINED = DEFAULT_BENCHMARK_MODES.join(' ');
+
+test('valid admin mask list is injected into {{MODES}}', async () => {
+  const ud = await launchUserdata(settingsFake({ benchmarkHashModes: '[1000, 5600]' }));
+  assert.equal(ud, 'MODES="1000 5600" WORDLIST_MODES=""');
+});
+
+test('empty or malformed mask setting falls back to DEFAULT_BENCHMARK_MODES', async () => {
+  for (const raw of ['', 'not a list', '[]', null]) {
+    const ud = await launchUserdata(settingsFake({ benchmarkHashModes: raw }));
+    assert.equal(ud, `MODES="${DEFAULT_JOINED}" WORDLIST_MODES=""`, 'raw=' + JSON.stringify(raw));
+  }
+});
+
+test('wordlist override is injected into {{WORDLIST_MODES}}', async () => {
+  const ud = await launchUserdata(settingsFake({ benchmarkWordlistModes: '[1000]' }));
+  assert.equal(ud, `MODES="${DEFAULT_JOINED}" WORDLIST_MODES="1000"`);
+});
+
+test('unset wordlist setting yields empty WORDLIST_MODES', async () => {
+  const ud = await launchUserdata(settingsFake({ benchmarkHashModes: '[1000]' }));
+  assert.match(ud, /WORDLIST_MODES=""$/);
+});
+
+test('readSetting throwing does not fail the launch (default list, empty wordlist)', async () => {
+  const ud = await launchUserdata(async () => { throw new Error('ddb down'); });
+  assert.equal(ud, `MODES="${DEFAULT_JOINED}" WORDLIST_MODES=""`);
 });
