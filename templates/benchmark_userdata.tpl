@@ -19,12 +19,12 @@ cleanup_and_sync_logs() {
     # Check if the symlinked log file exists in /potfiles/ for regular sync to handle
     SYNC_CONDITIONS_MET=0
     if [ -n "$USERDATA" ] && [ -n "$USERDATAREGION" ] && [ -n "$ManifestPath" ] && [ -n "$INSTANCEID" ]; then
-        if [ -f "/potfiles/$${INSTANCEID}-output.log" ]; then
-            aws --region $USERDATAREGION s3 sync /potfiles/ s3://$USERDATA/$ManifestPath/potfiles/ --exclude "*.log" --include "*$${INSTANCEID}*" --include "*benchmark-results*" --include "all_cracked_hashes.txt"
+        if [ -f "/potfiles/$${INSTANCEID}-output.log" ] && [ -f /root/flush.sh ]; then
+            bash /root/flush.sh || true
             echo "[SHUTDOWN] Logs synced successfully (including /potfiles/$${INSTANCEID}-output.log)"
             SYNC_CONDITIONS_MET=1
         else
-            echo "[SHUTDOWN] Warning: /potfiles/$${INSTANCEID}-output.log not found, falling back to direct upload"
+            echo "[SHUTDOWN] Warning: /potfiles/$${INSTANCEID}-output.log or /root/flush.sh not found, falling back to direct upload"
         fi
     else
         echo "[SHUTDOWN] Regular log sync conditions not met"
@@ -119,6 +119,9 @@ export BUCKETREGION=${userdataRegion}
 echo "Benchmarking $INSTANCE_TYPE; results to s3://$USERDATA/$S3PFX/ ; components from $BUCKET"
 log_perf "Environment Setup" "DONE"
 
+# Best-effort SSM agent (AL2 and AL2023 share the unit name). Must never trip the ERR trap.
+systemctl enable --now amazon-ssm-agent 2>/dev/null || true
+
 mkdir /potfiles
 
 # Link the output file to potfiles
@@ -129,7 +132,15 @@ AWS_BIN=$(which aws 2>/dev/null || echo "/usr/local/bin/aws")
 if [ ! -x "$AWS_BIN" ]; then
 	echo "[!] WARNING: aws CLI not found at $AWS_BIN - cron sync will fail"
 fi
-echo "* * * * * root $AWS_BIN --region $USERDATAREGION s3 sync /potfiles/ s3://$USERDATA/$ManifestPath/potfiles/ --exclude \"*\" --include \"*$${INSTANCEID}*\" --include \"*benchmark-results*\"" >> /etc/crontab
+# Single flush script used by cron, the shutdown trap and the final sync.
+# Unquoted heredoc on purpose: cron has no env, so values are expanded NOW and baked in.
+# /potfiles holds only the log symlink + result files, so syncing it whole (log included) stays tiny.
+cat > /root/flush.sh <<FLUSHEOF || true
+#!/bin/bash
+$AWS_BIN --region $USERDATAREGION s3 sync /potfiles/ s3://$USERDATA/$ManifestPath/potfiles/ || true
+FLUSHEOF
+chmod +x /root/flush.sh || true
+echo "* * * * * root bash /root/flush.sh" >> /etc/crontab
 log_perf "Crontab Setup" "DONE"
 
 log_perf "Driver and Package Installation" "START"
@@ -195,7 +206,21 @@ log_perf "Archive Extraction (hashcat, maskprocessor)" "DONE"
 # 1) Mask benchmark (no external inputs)
 # ---------------------------------------------------------------------------
 log_perf "Mask Benchmark" "START"
-/root/hashcat/hashcat.bin -O -w 4 -b --benchmark-all | tee /potfiles/benchmark-results.txt
+MODES="{{MODES}}"
+# Resume: pull back any results from a previous (interrupted) run of this prefix
+aws --region $USERDATAREGION s3 cp "s3://$USERDATA/$S3PFX/benchmark-results.txt" /potfiles/benchmark-results.txt 2>/dev/null || true
+if [ -z "$MODES" ]; then
+	/root/hashcat/hashcat.bin -O -w 4 -b --benchmark-all | tee -a /potfiles/benchmark-results.txt || true
+else
+	for m in $MODES; do
+		# Done-marker: "Hashmode: N - Name" (6.1.1, 7.x -b) or "* Hash-Mode N (Name)" (6.2.5+ --benchmark-all)
+		if grep -Eq "^(Hashmode: |\* Hash-Mode )$${m} [-(]" /potfiles/benchmark-results.txt 2>/dev/null; then
+			echo "[*] mode $m already measured, skipping"
+			continue
+		fi
+		/root/hashcat/hashcat.bin -O -w 4 -b -m "$m" | tee -a /potfiles/benchmark-results.txt || echo "[!] mode $m not benchmarkable, skipping"
+	done
+fi
 sync
 aws --region $USERDATAREGION s3 cp /potfiles/benchmark-results.txt s3://$USERDATA/$S3PFX/benchmark-results.txt || echo "[!] mask results upload failed"
 log_perf "Mask Benchmark" "DONE"
@@ -232,7 +257,26 @@ log_perf "Wordlist Benchmark Inputs" "DONE"
 
 if [[ $WORDLIST_OK -eq 1 ]]; then
 	log_perf "Wordlist Benchmark" "START"
-	ls hashstash | awk ' { system("./hashcat/hashcat.bin -O -w 4 --keep-guessing --runtime 20 -m " $1 " -a 0 -r npk-rules/npk-maskprocessor.rule -r npk-rules/OneRuleToRuleThemAll.rule ./hashstash/" $1 " ./npk-wordlist/rockyou.txt | grep -e Speed.# -e Hash.Mode | tee -a /potfiles/wordlist-benchmark-results.txt") } '
+	# Resume: pull back any wordlist results from a previous run of this prefix
+	aws --region $USERDATAREGION s3 cp "s3://$USERDATA/$S3PFX/wordlist-benchmark-results.txt" /potfiles/wordlist-benchmark-results.txt 2>/dev/null || true
+	WLMODES="{{WORDLIST_MODES}}"
+	WLLIST=""
+	if [ -n "$WLMODES" ]; then
+		for m in $WLMODES; do
+			if [ -e "hashstash/$m" ]; then
+				WLLIST="$WLLIST $m"
+			fi
+		done
+	else
+		WLLIST=$(ls hashstash 2>/dev/null) || true
+	fi
+	for m in $WLLIST; do
+		if grep -Eq "^Hash\.Mode\.+: +$${m} " /potfiles/wordlist-benchmark-results.txt 2>/dev/null; then
+			echo "[*] wordlist mode $m already measured, skipping"
+			continue
+		fi
+		./hashcat/hashcat.bin -O -w 4 --keep-guessing --runtime 20 -m "$m" -a 0 -r npk-rules/npk-maskprocessor.rule -r npk-rules/OneRuleToRuleThemAll.rule "./hashstash/$m" ./npk-wordlist/rockyou.txt | grep -e Speed.# -e Hash.Mode | tee -a /potfiles/wordlist-benchmark-results.txt || true
+	done
 	sync
 	aws --region $USERDATAREGION s3 cp /potfiles/wordlist-benchmark-results.txt s3://$USERDATA/$S3PFX/wordlist-benchmark-results.txt || echo "[!] wordlist results upload failed"
 	log_perf "Wordlist Benchmark" "DONE"
@@ -245,7 +289,7 @@ sync
 sleep 3
 
 log_perf "Final S3 Sync" "START"
-aws --region $USERDATAREGION s3 sync /potfiles/ s3://$USERDATA/$ManifestPath/potfiles/ --exclude "*.log" --include "*$${INSTANCEID}*" --include "*benchmark-results*" || true
+bash /root/flush.sh || true
 log_perf "Final S3 Sync" "DONE"
 
 log_perf "Node Complete" "DONE"
