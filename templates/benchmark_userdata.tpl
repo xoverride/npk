@@ -1,0 +1,299 @@
+#! /bin/bash
+
+cd /root/
+
+# Performance logging flag - set to 1 to enable, 0 to disable
+PERF_LOGGING_ENABLED=1
+
+# Trap handler for graceful shutdown - ensures logs are synced before termination
+cleanup_and_sync_logs() {
+    echo "[SHUTDOWN] ============================================"
+    echo "[SHUTDOWN] Received termination signal, syncing logs to S3..."
+    echo "[SHUTDOWN] ============================================"
+
+    # Flush filesystem buffers
+    sync
+    sleep 2
+
+    # Final log sync - ensure all output is uploaded
+    # Check if the symlinked log file exists in /potfiles/ for regular sync to handle
+    SYNC_CONDITIONS_MET=0
+    if [ -n "$USERDATA" ] && [ -n "$USERDATAREGION" ] && [ -n "$ManifestPath" ] && [ -n "$INSTANCEID" ]; then
+        if [ -f "/potfiles/$${INSTANCEID}-output.log" ] && [ -f /root/flush.sh ]; then
+            bash /root/flush.sh || true
+            echo "[SHUTDOWN] Logs synced successfully (including /potfiles/$${INSTANCEID}-output.log)"
+            SYNC_CONDITIONS_MET=1
+        else
+            echo "[SHUTDOWN] Warning: /potfiles/$${INSTANCEID}-output.log or /root/flush.sh not found, falling back to direct upload"
+        fi
+    else
+        echo "[SHUTDOWN] Regular log sync conditions not met"
+    fi
+
+    # Fallback: Upload cloud-init-output.log to npk-logs- bucket if regular sync didn't handle it
+    if [ "$SYNC_CONDITIONS_MET" -eq 0 ]; then
+        echo "[SHUTDOWN] Attempting fallback log upload to npk-logs- bucket..."
+        # Variables injected from terraform: ${logsBucket} and ${userdataRegion}
+         CLOUD_INIT_LOG="/var/log/cloud-init-output.log"
+        if [ -n "$CLOUD_INIT_LOG" ]; then
+            # Get instance ID with fallback
+            UPLOAD_INSTANCE_ID="$${INSTANCEID}"
+            if [ -z "$UPLOAD_INSTANCE_ID" ]; then
+                UPLOAD_INSTANCE_ID="unknown-$(hostname)-$(date +%s)"
+            fi
+            TIMESTAMP=$(date -u +"%Y%m%d-%H%M%S")
+            LOG_KEY="instance-logs/$${UPLOAD_INSTANCE_ID}/$${TIMESTAMP}-cloud-init-output.log"
+
+            echo "[SHUTDOWN] Fallback: Uploading cloud-init log: $CLOUD_INIT_LOG -> s3://${logsBucket}/$${LOG_KEY}"
+            aws --region ${userdataRegion} s3 cp "$CLOUD_INIT_LOG" "s3://${logsBucket}/$${LOG_KEY}" 2>&1 | tee -a /tmp/log-upload.log || echo "[SHUTDOWN] Warning: Fallback log upload failed"
+        else
+            echo "[SHUTDOWN] Warning: cloud-init-output.log not found for fallback upload"
+        fi
+    fi
+
+    echo "[SHUTDOWN] Cleanup complete, exiting..."
+    exit 0
+}
+
+# Register trap handlers for SIGTERM (termination) and SIGINT (Ctrl+C)
+trap cleanup_and_sync_logs SIGTERM SIGINT ERR
+
+# Performance logging setup
+if [ "$PERF_LOGGING_ENABLED" = "1" ]; then
+    START_TIME=$(date +%s)
+
+    log_perf() {
+        local task_name="$1"
+        local status="$2"
+        local current_time=$(date +%s)
+        local elapsed=$((current_time - START_TIME))
+        local timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+        echo "[PERF] $timestamp | $status | $task_name | $${elapsed}s"
+    }
+
+    log_perf "Node Provisioning Start" "START"
+else
+    log_perf() { :; }  # No-op function when disabled
+fi
+
+# Detect OS: Amazon Linux 2 vs Amazon Linux 2023
+IS_AL2=false
+IS_AL2023=false
+if grep -q '^VERSION_ID="2"' /etc/os-release 2>/dev/null; then
+	IS_AL2=true
+	echo "[OS] Detected Amazon Linux 2"
+elif grep -q '^VERSION_ID="2023"' /etc/os-release 2>/dev/null; then
+	IS_AL2023=true
+	echo "[OS] Detected Amazon Linux 2023"
+else
+	echo "[OS] Unknown OS, assuming AL2023 behavior"
+	IS_AL2023=true
+fi
+
+# ---------------------------------------------------------------------------
+# Benchmark-only boot script. Per-run values are injected by the benchmark
+# launcher via token replacement; terraform injects the $${...} values.
+# Everything is written to the ROOT volume: a benchmark instance has no block
+# device mapping, so the instance-store format step from userdata.tpl is NOT used.
+# NOTE: the ERR trap above exits on any failed command, so fallible commands
+# below are guarded with `||` / `if`.
+# ---------------------------------------------------------------------------
+
+# Hard watchdog (secondary to the launcher's ValidUntil): halt after 350 min no matter what.
+shutdown -h +350 "benchmark watchdog" || true
+
+log_perf "Environment Setup" "START"
+export USERDATA={{BUCKET}}
+export USERDATAREGION=${userdataRegion}
+export INSTANCE_TYPE={{INSTANCE_TYPE}}
+S3PFX="{{S3_PREFIX}}"
+S3PFX="$${S3PFX%/}"
+export TOKEN=`curl -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600"`
+export INSTANCEID=`wget "--header=X-aws-ec2-metadata-token: $TOKEN" -qO- http://169.254.169.254/latest/meta-data/instance-id`
+export REGION=`wget "--header=X-aws-ec2-metadata-token: $TOKEN" -qO- http://169.254.169.254/latest/meta-data/placement/availability-zone | sed 's/.$//'`
+# ManifestPath comes from the launcher token so the log sync targets the benchmark prefix.
+export ManifestPath=$S3PFX
+echo $ManifestPath > /root/manifestpath
+export BUCKET=${dictionaryBucket}
+export BUCKETREGION=${userdataRegion}
+echo "Benchmarking $INSTANCE_TYPE; results to s3://$USERDATA/$S3PFX/ ; components from $BUCKET"
+log_perf "Environment Setup" "DONE"
+
+# Best-effort SSM agent (AL2 and AL2023 share the unit name). Must never trip the ERR trap.
+systemctl enable --now amazon-ssm-agent 2>/dev/null || true
+
+mkdir /potfiles
+
+# Link the output file to potfiles
+ln -s /var/log/cloud-init-output.log /potfiles/$${INSTANCEID}-output.log
+
+log_perf "Crontab Setup" "START"
+AWS_BIN=$(which aws 2>/dev/null || echo "/usr/local/bin/aws")
+if [ ! -x "$AWS_BIN" ]; then
+	echo "[!] WARNING: aws CLI not found at $AWS_BIN - cron sync will fail"
+fi
+# Single flush script used by cron, the shutdown trap and the final sync.
+# Unquoted heredoc on purpose: cron has no env, so values are expanded NOW and baked in.
+# /potfiles holds only the log symlink + result files, so syncing it whole (log included) stays tiny.
+cat > /root/flush.sh <<FLUSHEOF || true
+#!/bin/bash
+$AWS_BIN --region $USERDATAREGION s3 sync /potfiles/ s3://$USERDATA/$ManifestPath/potfiles/ || true
+FLUSHEOF
+chmod +x /root/flush.sh || true
+echo "* * * * * root bash /root/flush.sh" >> /etc/crontab
+log_perf "Crontab Setup" "DONE"
+
+log_perf "Driver and Package Installation" "START"
+if [[ `lspci | grep AMD | wc -l` -gt 0 ]]; then
+	aws s3 cp s3://$BUCKET/components-v3/epel.rpm .
+	rpm -Uvh epel.rpm
+	yum install -y jq opencl-amdgpu-pro
+elif [[ "$IS_AL2023" == "true" ]]; then
+	yum install -y cronie
+	systemctl start crond.service
+fi
+
+if [[ "$IS_AL2023" == "true" ]]; then
+	yum install -y --allowerasing jq curl tar xz
+else
+	yum install -y jq curl tar xz
+fi
+log_perf "Driver and Package Installation" "DONE"
+
+log_perf "7-Zip Binary Download" "START"
+# NOTE: 7-Zip tool is bootstrapped from the official ip7z GitHub release (same as userdata.tpl / the compute node), with a p7zip yum fallback. This is an accepted tool-bootstrap exception to the S3-only input rule; benchmark DATA inputs (hashstash/rockyou/rules) remain S3-only.
+if ! command -v 7z &> /dev/null; then
+	if [[ $(uname -m) == "aarch64" ]]; then
+		SZ_ARCH=arm64
+	else
+		SZ_ARCH=x64
+	fi
+	LATEST_7Z_RELEASE=$(curl -s https://api.github.com/repos/ip7z/7zip/releases/latest | jq -r '.tag_name' 2>/dev/null)
+	LATEST_7Z_VERSION=$(echo $LATEST_7Z_RELEASE | tr -d '.')
+	if curl -L -o /tmp/7z.tar.xz "https://github.com/ip7z/7zip/releases/download/$LATEST_7Z_RELEASE/7z$${LATEST_7Z_VERSION}-linux-$${SZ_ARCH}.tar.xz" 2>/dev/null \
+		&& tar -xf /tmp/7z.tar.xz -C /tmp/ 2>/dev/null && [ -f /tmp/7zz ]; then
+		mv /tmp/7zz /usr/local/bin/7z
+		chmod +x /usr/local/bin/7z
+		ln -sf /usr/local/bin/7z /usr/local/bin/7za
+	else
+		echo "[!] 7-Zip download failed, falling back to p7zip"
+		yum install -y p7zip p7zip-plugins 2>/dev/null || echo "[!] p7zip not available in repos"
+		ln -sf $(which 7za) /usr/local/bin/7z 2>/dev/null || true
+	fi
+fi
+log_perf "7-Zip Binary Download" "DONE"
+
+log_perf "Hashcat Binary Download" "START"
+if [[ `lspci | grep AMD | wc -l` -gt 0 ]]; then
+	# Need to compile Hashcat for AL2's old GLIBC
+	aws s3 cp s3://$BUCKET/components-v3/hashcat.al2.7z .
+	aws s3 cp s3://$BUCKET/components-v3/maskprocessor.7z .
+elif [[ $(uname -a | grep x86_64 | wc -l) -eq 1 ]]; then
+	aws s3 cp s3://$BUCKET/components-v3/hashcat.7z .
+	aws s3 cp s3://$BUCKET/components-v3/maskprocessor.7z .
+else
+	aws s3 cp s3://$BUCKET/components-v3/hashcat.arm64.7z .
+	aws s3 cp s3://$BUCKET/components-v3/maskprocessor.arm64.7z .
+fi
+log_perf "Hashcat Binary Download" "DONE"
+
+log_perf "Archive Extraction (hashcat, maskprocessor)" "START"
+7z x hashcat*.7z && mv hashcat-*/ hashcat
+7z x maskprocessor*.7z && mv maskprocessor-*/ maskprocessor
+log_perf "Archive Extraction (hashcat, maskprocessor)" "DONE"
+
+# ---------------------------------------------------------------------------
+# 1) Mask benchmark (no external inputs)
+# ---------------------------------------------------------------------------
+log_perf "Mask Benchmark" "START"
+MODES="{{MODES}}"
+# Resume: pull back any results from a previous (interrupted) run of this prefix
+aws --region $USERDATAREGION s3 cp "s3://$USERDATA/$S3PFX/benchmark-results.txt" /potfiles/benchmark-results.txt 2>/dev/null || true
+if [ -z "$MODES" ]; then
+	/root/hashcat/hashcat.bin -O -w 4 -b --benchmark-all | tee -a /potfiles/benchmark-results.txt || true
+else
+	for m in $MODES; do
+		# Done-marker: "Hashmode: N - Name" (6.1.1, 7.x -b) or "* Hash-Mode N (Name)" (6.2.5+ --benchmark-all)
+		if grep -Eq "^(Hashmode: |\* Hash-Mode )$${m} [-(]" /potfiles/benchmark-results.txt 2>/dev/null; then
+			echo "[*] mode $m already measured, skipping"
+			continue
+		fi
+		/root/hashcat/hashcat.bin -O -w 4 -b -m "$m" | tee -a /potfiles/benchmark-results.txt || echo "[!] mode $m not benchmarkable, skipping"
+	done
+fi
+sync
+aws --region $USERDATAREGION s3 cp /potfiles/benchmark-results.txt s3://$USERDATA/$S3PFX/benchmark-results.txt || echo "[!] mask results upload failed"
+log_perf "Mask Benchmark" "DONE"
+
+# ---------------------------------------------------------------------------
+# 2) Wordlist benchmark. Inputs live on the ROOT volume (/root/...) and come
+#    ONLY from the project's own bucket (components-v3/): hashstash.7z,
+#    rockyou.txt, OneRuleToRuleThemAll.rule. npk-maskprocessor.rule is generated
+#    on-box. If any bucket object is missing, the wordlist portion is skipped
+#    (mask-only); no public-internet sources are used.
+# ---------------------------------------------------------------------------
+log_perf "Wordlist Benchmark Inputs" "START"
+cd /root
+mkdir -p /root/npk-wordlist /root/npk-rules
+WORDLIST_OK=1
+
+if aws --region $BUCKETREGION s3 cp s3://$BUCKET/components-v3/hashstash.7z . ; then
+	7z x hashstash.7z > /dev/null || WORDLIST_OK=0
+	rm -f hashstash.7z
+else
+	echo "[!] components-v3/hashstash.7z not available"
+	WORDLIST_OK=0
+fi
+
+aws --region $BUCKETREGION s3 cp s3://$BUCKET/components-v3/rockyou.txt /root/npk-wordlist/rockyou.txt \
+	|| { echo "[!] components-v3/rockyou.txt not available"; WORDLIST_OK=0; }
+aws --region $BUCKETREGION s3 cp s3://$BUCKET/components-v3/OneRuleToRuleThemAll.rule /root/npk-rules/OneRuleToRuleThemAll.rule \
+	|| { echo "[!] components-v3/OneRuleToRuleThemAll.rule not available"; WORDLIST_OK=0; }
+
+# Representative mask rule (append two digits), generated the same way userdata.tpl does
+/root/maskprocessor/mp64.bin -o /root/npk-rules/npk-maskprocessor.rule '$?d $?d' || WORDLIST_OK=0
+echo : >> /root/npk-rules/npk-maskprocessor.rule
+log_perf "Wordlist Benchmark Inputs" "DONE"
+
+if [[ $WORDLIST_OK -eq 1 ]]; then
+	log_perf "Wordlist Benchmark" "START"
+	# Resume: pull back any wordlist results from a previous run of this prefix
+	aws --region $USERDATAREGION s3 cp "s3://$USERDATA/$S3PFX/wordlist-benchmark-results.txt" /potfiles/wordlist-benchmark-results.txt 2>/dev/null || true
+	WLMODES="{{WORDLIST_MODES}}"
+	WLLIST=""
+	if [ -n "$WLMODES" ]; then
+		for m in $WLMODES; do
+			if [ -e "hashstash/$m" ]; then
+				WLLIST="$WLLIST $m"
+			fi
+		done
+	else
+		WLLIST=$(ls hashstash 2>/dev/null) || true
+	fi
+	for m in $WLLIST; do
+		if grep -Eq "^Hash\.Mode\.+: +$${m} " /potfiles/wordlist-benchmark-results.txt 2>/dev/null; then
+			echo "[*] wordlist mode $m already measured, skipping"
+			continue
+		fi
+		./hashcat/hashcat.bin -O -w 4 --keep-guessing --runtime 20 -m "$m" -a 0 -r npk-rules/npk-maskprocessor.rule -r npk-rules/OneRuleToRuleThemAll.rule "./hashstash/$m" ./npk-wordlist/rockyou.txt | grep -e Speed.# -e Hash.Mode | tee -a /potfiles/wordlist-benchmark-results.txt || true
+	done
+	sync
+	aws --region $USERDATAREGION s3 cp /potfiles/wordlist-benchmark-results.txt s3://$USERDATA/$S3PFX/wordlist-benchmark-results.txt || echo "[!] wordlist results upload failed"
+	log_perf "Wordlist Benchmark" "DONE"
+else
+	echo "[!] Wordlist inputs unavailable in components-v3 - skipping wordlist benchmark (mask-only; mask results already uploaded)"
+fi
+
+echo "[*] Flushing logs to disk before final sync..."
+sync
+sleep 3
+
+log_perf "Final S3 Sync" "START"
+bash /root/flush.sh || true
+log_perf "Final S3 Sync" "DONE"
+
+log_perf "Node Complete" "DONE"
+sleep 30
+
+# Self-terminate (the shutdown -h watchdog above is the backstop)
+poweroff

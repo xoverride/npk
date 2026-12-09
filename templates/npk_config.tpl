@@ -22,7 +22,6 @@ angular.module('app')
 		"SAMLIdp": "NPKSAML"
 	})
 	.constant('FAMILYREGIONS', ${familyRegions})
-	.constant('FAMILIES', ${families})
 	.constant('QUOTAS', ${quotas})
 	.constant('REGIONS', ${regions})
 	.constant('USERDATA_BUCKET', {

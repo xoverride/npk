@@ -1,4 +1,14 @@
 {
+	"gpu_catalog": {
+		"name": "GpuCatalog",
+		"billing_mode": "PAY_PER_REQUEST",
+		"hash_key": "pk",
+
+		"attribute": [{
+			"name": "pk",
+			"type": "S"
+		}]
+	},
 	"settings": {
 		"name": "Settings",
 		"billing_mode": "PAY_PER_REQUEST",

@@ -15,7 +15,6 @@ local cognito_iam_roles = import 'jsonnet/cognito_iam_roles.libsonnet';
 local dynamodb = import 'jsonnet/dynamodb.libsonnet';
 local dynamodb_settings = import 'jsonnet/dynamodb_settings.libsonnet';
 local ec2_iam_roles = import 'jsonnet/ec2_iam_roles.libsonnet';
-local gpu_instance_families = import 'jsonnet/gpu_instance_families.json';
 local keepers = import 'jsonnet/keepers.libsonnet';
 local lambda = import 'jsonnet/lambda.libsonnet';
 // local lambda_functions = import 'jsonnet/lambda_functions.libsonnet';
@@ -46,7 +45,6 @@ local settings = {
 	primaryRegion: "us-west-2",
 } + npksettings + {
 	familyRegions: validatedSettings.familyRegions,
-	families: gpu_instance_families,
 	regions: validatedSettings.regions,
 	quotas: validatedSettings.quotas,
 	useCustomDNS: std.objectHas(validatedSettings, 'dnsBaseName'),
@@ -60,7 +58,6 @@ local settings = {
 
 local accountDetails = {
 	primaryRegion: settings.primaryRegion,
-	families: gpu_instance_families,
 	regions: validatedSettings.regions,
 	quotas: validatedSettings.quotas
 };
@@ -68,6 +65,18 @@ local accountDetails = {
 local apiName = "npkv3-%s" % std.md5(modules.random())[0:5];
 
 local regionKeys = std.objectFields(settings.regions);
+local catalogRegions = if std.objectHas(settings, 'useRegions')
+	then std.setInter(std.set(settings.useRegions), std.set(regionKeys))
+	else regionKeys;
+
+// Account vCPU quota (by EC2 quota code) in the benchmark launcher's default region.
+// settings.quotas is { region: { quotaCode: value } } (see bin/index.js).
+local benchmarkRegion = if std.length(catalogRegions) > 0 then catalogRegions[0] else settings.primaryRegion;
+// (std.get is unavailable in the bundled jsonnet, so use objectHas.)
+local benchmarkRegionQuotas = if std.objectHas(settings.quotas, benchmarkRegion) then settings.quotas[benchmarkRegion] else {};
+// Optional npk-settings.json override; a bare settings.x errors in jsonnet when the field is absent.
+local benchmarkSetting(name, default) = if std.objectHas(settings, name) then settings[name] else default;
+local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then benchmarkRegionQuotas[code] else 0;
 
 {
 	[if settings.useCustomDNS then 'acm.tf.json' else null]: {
@@ -82,6 +91,104 @@ local regionKeys = std.objectFields(settings.regions);
   		deployment: {},
   		root: {
   			children: [{
+  				pathPart: "catalog",
+  				methods: {
+  					GET: {
+  						lambdaIntegration: "catalog",
+  						parameters: {
+  							authorization: "AWS_IAM"
+  						}
+  					},
+  					OPTIONS: {
+  						optionsIntegration: true,
+  						parameters: {
+	  						authorization: "NONE",
+	  						request_parameters: {
+								"method.request.path.proxy": true
+							}
+						}
+  					}
+  				}
+  			}, {
+  				// Admin-tier (IAM grant is on cognito_admins only): launching spends money.
+  				// One lambda serves both routes; the handler dispatches GET to statusHandler.
+  				pathPart: "benchmark",
+  				methods: {
+  					POST: {
+  						lambdaIntegration: "benchmark_launcher",
+  						parameters: {
+  							authorization: "AWS_IAM"
+  						}
+  					},
+  					OPTIONS: {
+  						optionsIntegration: true,
+  						parameters: {
+	  						authorization: "NONE",
+	  						request_parameters: {
+								"method.request.path.proxy": true
+							}
+						}
+  					}
+  				},
+  				children: [{
+  					pathPart: "status",
+  					methods: {
+  						GET: {
+  							lambdaIntegration: "benchmark_launcher",
+  							parameters: {
+  								authorization: "AWS_IAM"
+  							}
+  						},
+  						OPTIONS: {
+  							optionsIntegration: true,
+  							parameters: {
+		  						authorization: "NONE",
+		  						request_parameters: {
+									"method.request.path.proxy": true
+								}
+							}
+  						}
+  					}
+  				}, {
+  					pathPart: "config",
+  					methods: {
+  						GET: {
+  							lambdaIntegration: "benchmark_launcher",
+  							parameters: {
+  								authorization: "AWS_IAM"
+  							}
+  						},
+  						OPTIONS: {
+  							optionsIntegration: true,
+  							parameters: {
+		  						authorization: "NONE",
+		  						request_parameters: {
+									"method.request.path.proxy": true
+								}
+							}
+  						}
+  					}
+  				}, {
+  					pathPart: "misses",
+  					methods: {
+  						GET: {
+  							lambdaIntegration: "benchmark_launcher",
+  							parameters: {
+  								authorization: "AWS_IAM"
+  							}
+  						},
+  						OPTIONS: {
+  							optionsIntegration: true,
+  							parameters: {
+		  						authorization: "NONE",
+		  						request_parameters: {
+									"method.request.path.proxy": true
+								}
+							}
+  						}
+  					}
+  				}]
+  			}, {
   				pathPart: "userproxy",
   				methods: {
   					OPTIONS: {
@@ -474,14 +581,189 @@ local regionKeys = std.objectFields(settings.regions);
 			}
 		}
 	},
+	'lambda-catalog.tf.json': lambda.lambda_function("catalog", {
+		handler: "main.handler",
+		timeout: 120,
+		memory_size: 512,
+
+		environment: {
+			variables: {
+				catalogTable: "${aws_dynamodb_table.gpu_catalog.name}",
+				catalogTtl: "86400",
+				useRegions: std.manifestJsonEx(catalogRegions, ""),
+				www_dns_names: settings.wwwEndpoint
+			}
+		}
+	}, {
+		statement: [{
+			sid: "ec2",
+			actions: [
+				"ec2:DescribeInstanceTypes",
+				"ec2:DescribeInstanceTypeOfferings"
+			],
+			resources: ["*"]
+		},{
+			sid: "ddbCatalog",
+			actions: [
+				"dynamodb:GetItem",
+				"dynamodb:PutItem",
+				"dynamodb:Query",
+				"dynamodb:Scan"
+			],
+			resources: [
+				"${aws_dynamodb_table.gpu_catalog.arn}"
+			]
+		},{
+			sid: "ddbSettings",
+			actions: ["dynamodb:GetItem"],
+			resources: ["${aws_dynamodb_table.settings.arn}"]
+		}]
+	}),
+	'lambda-benchmark_launcher.tf.json': lambda.lambda_function("benchmark_launcher", {
+		handler: "main.handler",
+		timeout: 60,
+		memory_size: 512,
+
+		depends_on: ["null_resource.stage_catalog-benchmark_launcher", "local_file.benchmark_userdata"],
+
+		environment: {
+			variables: {
+				catalogTable: "${aws_dynamodb_table.gpu_catalog.name}",
+				settingsTable: "${aws_dynamodb_table.settings.name}",
+				catalogTtl: "86400",
+				useRegions: std.manifestJsonEx(catalogRegions, ""),
+				www_dns_names: settings.wwwEndpoint,
+				// Account GPU quotas (vCPUs) for the benchmark region (the launcher's default,
+				// useRegions[0]); g/vt and p quota codes per catalog_core.quotaCodeFor.
+				gQuota: std.toString(benchmarkQuota("L-3819A6DF")),
+				pQuota: std.toString(benchmarkQuota("L-7212CCBC")),
+				// Full per-region quota map { region: { code: value } } for per-type admission.
+				quotas: std.strReplace(std.manifestJsonEx(settings.quotas, ""), "\n", ""),
+				benchmarkDefaultTotalCap: std.toString(benchmarkSetting("benchmarkDefaultTotalCap", "30")),
+				benchmarkDefaultPerInstanceCap: std.toString(benchmarkSetting("benchmarkDefaultPerInstanceCap", "5")),
+				// Server-side ceiling: a client-supplied totalCap is clamped to this.
+				benchmarkMaxTotalCap: std.toString(benchmarkSetting("benchmarkMaxTotalCap", "100")),
+				benchmarkTypicalRunMinutes: std.toString(benchmarkSetting("benchmarkTypicalRunMinutes", "45")),
+				userdata_bucket: "${aws_s3_bucket.user_data.id}",
+				instanceProfile: "${aws_iam_instance_profile.npk_node.arn}",
+				iamFleetRole: "${aws_iam_role.npk_fleet_role.arn}",
+				// Region-keyed { region: { az: subnetId } }, per the launcher's subnetsFor().
+				subnets: std.strReplace(std.manifestJsonEx({
+					[region]: {
+						[az]: "${aws_subnet.npk-%s-subnet-%s.id}" % [region, az]
+						for az in settings.regions[region]
+					}
+					for region in regionKeys
+				}, ""), "\n", ""),
+				apigateway: if settings.useCustomDNS then
+					settings.apiEndpoint
+				else
+					"${aws_api_gateway_rest_api.%s.id}.execute-api.%s.amazonaws.com" % [apiName, settings.primaryRegion]
+			}
+		}
+	}, {
+		statement: [{
+			sid: "ec2",
+			actions: [
+				"ec2:DescribeImages",
+				"ec2:DescribeSpotPriceHistory",
+				"ec2:DescribeInstances",
+				"ec2:RequestSpotFleet",
+				"ec2:RunInstances",
+				"ec2:CreateTags"
+			],
+			resources: ["*"]
+		},{
+			sid: "catalogEc2",
+			actions: [
+				"ec2:DescribeInstanceTypes",
+				"ec2:DescribeInstanceTypeOfferings"
+			],
+			resources: ["*"]
+		},{
+			sid: "passrole",
+			actions: [
+				"iam:PassRole"
+			],
+			resources: [
+				"${aws_iam_role.npk_instance_role.arn}",
+				"${aws_iam_role.npk_fleet_role.arn}"
+			]
+		},{
+			sid: "ddbCatalog",
+			actions: [
+				"dynamodb:GetItem",
+				"dynamodb:PutItem",
+				"dynamodb:Query",
+				"dynamodb:Scan"
+			],
+			resources: [
+				"${aws_dynamodb_table.gpu_catalog.arn}"
+			]
+		}]
+	}),
+	'lambda-benchmark_parser.tf.json': lambda.lambda_function("benchmark_parser", {
+		handler: "main.handler",
+		timeout: 120,
+		memory_size: 512,
+
+		depends_on: ["null_resource.stage_catalog-benchmark_parser"],
+
+		environment: {
+			variables: {
+				catalogTable: "${aws_dynamodb_table.gpu_catalog.name}",
+				useRegions: std.manifestJsonEx(catalogRegions, "")
+			}
+		}
+	}, {
+		statement: [{
+			sid: "s3GetBenchmarks",
+			actions: [
+				"s3:GetObject"
+			],
+			resources: [
+				"${aws_s3_bucket.user_data.arn}/benchmarks/*"
+			]
+		},{
+			sid: "ddbCatalog",
+			actions: [
+				"dynamodb:GetItem",
+				"dynamodb:PutItem",
+				"dynamodb:Query",
+				"dynamodb:Scan"
+			],
+			resources: [
+				"${aws_dynamodb_table.gpu_catalog.arn}"
+			]
+		}]
+	}),
+	'lambda-benchmark_parser-permission.tf.json': {
+		resource: {
+			aws_lambda_permission: {
+				benchmark_parser: {
+					statement_id: "AllowUserDataBucketEvents",
+					action: "lambda:InvokeFunction",
+					function_name: "${aws_lambda_function.benchmark_parser.id}",
+					principal: "s3.amazonaws.com",
+					source_arn: "${aws_s3_bucket.user_data.arn}"
+				}
+			}
+		}
+	},
 	'lambda-create_campaign.tf.json': lambda.lambda_function("create_campaign", {
 		handler: "main.main",
 		timeout: 20,
 		memory_size: 512,
 
+		depends_on: ["null_resource.stage_catalog-create_campaign"],
+
 		environment: {
 			variables: {
 
+				catalogTable: "${aws_dynamodb_table.gpu_catalog.name}",
+				settingsTable: "${aws_dynamodb_table.settings.name}",
+				catalogTtl: "86400",
+				useRegions: std.manifestJsonEx(catalogRegions, ""),
 				www_dns_names: settings.wwwEndpoint,
 				campaign_max_price: "${var.campaign_max_price}",
 				quotas: std.strReplace(std.manifestJsonEx(settings.quotas, ""), "\n", ""),
@@ -535,6 +817,27 @@ local regionKeys = std.objectFields(settings.regions);
 			resources: [
 				"${aws_dynamodb_table.campaigns.arn}"
 			]
+		},{
+			sid: "catalogEc2",
+			actions: [
+				"ec2:DescribeInstanceTypeOfferings",
+				"ec2:DescribeInstanceTypes"
+			],
+			resources: ["*"]
+		},{
+			sid: "catalogDdb",
+			actions: [
+				"dynamodb:GetItem",
+				"dynamodb:PutItem",
+				"dynamodb:UpdateItem"
+			],
+			resources: [
+				"${aws_dynamodb_table.gpu_catalog.arn}"
+			]
+		},{
+			sid: "settingsRead",
+			actions: ["dynamodb:GetItem"],
+			resources: ["${aws_dynamodb_table.settings.arn}"]
 		},{
 			sid: "adminGetUser",
 			actions: [
@@ -606,6 +909,7 @@ local regionKeys = std.objectFields(settings.regions);
 					for region in regionKeys
 				}, ""),
 				dictionaryBucket: "${aws_s3_bucket.dictionary.id}",
+				catalogTable: "${aws_dynamodb_table.gpu_catalog.name}",
 				apigateway: if settings.useCustomDNS then
 					settings.apiEndpoint
 				else
@@ -613,7 +917,7 @@ local regionKeys = std.objectFields(settings.regions);
 			}
 		},
 
-		depends_on: ["local_file.userdata_template"]
+		depends_on: ["local_file.userdata_template", "null_resource.stage_catalog-execute_campaign"]
 	}, {
 		statement: [{
 			sid: "s3GetUserFile",
@@ -661,6 +965,20 @@ local regionKeys = std.objectFields(settings.regions);
 			],
 			resources: [
 				"${aws_dynamodb_table.campaigns.arn}"
+			]
+		},{
+			sid: "catalogEc2",
+			actions: [
+				"ec2:DescribeInstanceTypeOfferings"
+			],
+			resources: ["*"]
+		},{
+			sid: "catalogDdb",
+			actions: [
+				"dynamodb:GetItem"
+			],
+			resources: [
+				"${aws_dynamodb_table.gpu_catalog.arn}"
 			]
 		},{
 			sid: "passrole",
@@ -1027,6 +1345,18 @@ local regionKeys = std.objectFields(settings.regions);
 					},
 
 					depends_on: ["aws_lambda_permission.uploads"]
+				},
+				// Benchmark results land under benchmarks/ in the user_data bucket.
+				benchmarks: {
+					bucket: "${aws_s3_bucket.user_data.id}",
+
+					lambda_function: {
+						lambda_function_arn: "${aws_lambda_function.benchmark_parser.arn}",
+						events: ["s3:ObjectCreated:*"],
+						filter_prefix: "benchmarks/"
+					},
+
+					depends_on: ["aws_lambda_permission.benchmark_parser"]
 				}
 			}
 		},
@@ -1090,6 +1420,56 @@ local regionKeys = std.objectFields(settings.regions);
 			}
 		}
 	},
+	// Stage the shared catalog modules beside execute_campaign's main.js so they
+	// are included in its zip (archive_file only zips that lambda's own dir).
+	'stage_catalog.tf.json': {
+		resource: {
+			null_resource: {
+				"stage_catalog-execute_campaign": {
+					triggers: {
+						always: "${timestamp()}"
+					},
+					provisioner: [{
+						"local-exec": {
+							command: "cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/execute_campaign/\"" % { p: sonnetry.path() }
+						}
+					}]
+				},
+				"stage_catalog-create_campaign": {
+					triggers: {
+						always: "${timestamp()}"
+					},
+					provisioner: [{
+						"local-exec": {
+							command: "cp \"%(p)s/lambda_functions/catalog/main.js\" \"%(p)s/lambda_functions/create_campaign/catalog.js\" && cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/create_campaign/\" && cp \"%(p)s/lambda_functions/benchmark_launcher/benchmark_config.js\" \"%(p)s/lambda_functions/create_campaign/benchmark_config.js\"" % { p: sonnetry.path() }
+						}
+					}]
+				},
+				// Launcher requires ./catalog_store, ./catalog (refreshIfStale), ./validate, ./catalog_core.
+				"stage_catalog-benchmark_launcher": {
+					triggers: {
+						always: "${timestamp()}"
+					},
+					provisioner: [{
+						"local-exec": {
+							command: "cp \"%(p)s/lambda_functions/catalog/main.js\" \"%(p)s/lambda_functions/benchmark_launcher/catalog.js\" && cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/create_campaign/validate.js\" \"%(p)s/lambda_functions/benchmark_launcher/\"" % { p: sonnetry.path() }
+						}
+					}]
+				},
+				// Parser requires ./catalog_store (and its own ./parser).
+				"stage_catalog-benchmark_parser": {
+					triggers: {
+						always: "${timestamp()}"
+					},
+					provisioner: [{
+						"local-exec": {
+							command: "cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/benchmark_parser/\"" % { p: sonnetry.path() }
+						}
+					}]
+				}
+			}
+		}
+	},
 	'sync_npkcomponents.tf.json': {
 		resource: {
 			null_resource: {
@@ -1143,7 +1523,6 @@ local regionKeys = std.objectFields(settings.regions);
 						saml_domain: "",
 						saml_redirect: "",
 						familyRegions: std.strReplace(std.manifestJsonEx(settings.familyRegions, ""), "\n", ""),
-						families: std.strReplace(std.manifestJsonEx(settings.families, ""), "\n", ""),
 						quotas: std.strReplace(std.manifestJsonEx(settings.quotas, ""), "\n", ""),
 						regions: std.strReplace(std.manifestJsonEx(settings.regions, ""), "\n", ""),
 						api_gateway_url: if settings.useCustomDNS then
@@ -1167,6 +1546,15 @@ local regionKeys = std.objectFields(settings.regions);
 						userdataRegion: settings.primaryRegion,
 						logsBucket: "${aws_s3_bucket.logs.id}"
 					}
+				},
+				benchmark_userdata: {
+					template: "${file(\"%s/templates/benchmark_userdata.tpl\")}" % sonnetry.path(),
+
+					vars: {
+						dictionaryBucket: "${aws_s3_bucket.dictionary.id}",
+						logsBucket: "${aws_s3_bucket.logs.id}",
+						userdataRegion: settings.primaryRegion
+					}
 				}
 			}
 		},
@@ -1179,6 +1567,10 @@ local regionKeys = std.objectFields(settings.regions);
 				userdata_template: {
 					content: "${data.template_file.userdata_template.rendered}",
 					filename: "%s/lambda_functions/execute_campaign/userdata.sh" % sonnetry.path(),
+				},
+				benchmark_userdata: {
+					content: "${data.template_file.benchmark_userdata.rendered}",
+					filename: "%s/lambda_functions/benchmark_launcher/benchmark_userdata.sh" % sonnetry.path(),
 				}
 			}
 		}

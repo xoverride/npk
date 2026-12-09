@@ -697,10 +697,10 @@ angular
 
       });
    }])
-  .controller('campaignCtrl', ['$scope', '$routeParams', '$timeout', 'pricingSvc', 'DICTIONARY_BUCKET', 'USERDATA_BUCKET', 'APIGATEWAY_URL', 'QUOTAS', 'FAMILIES', 'FAMILYREGIONS', function($scope, $routeParams, $timeout, pricingSvc, DICTIONARY_BUCKET, USERDATA_BUCKET, APIGATEWAY_URL, QUOTAS, FAMILIES, FAMILYREGIONS) {
+  .controller('campaignCtrl', ['$scope', '$routeParams', '$timeout', 'pricingSvc', 'DICTIONARY_BUCKET', 'USERDATA_BUCKET', 'APIGATEWAY_URL', 'QUOTAS', 'FAMILYREGIONS', function($scope, $routeParams, $timeout, pricingSvc, DICTIONARY_BUCKET, USERDATA_BUCKET, APIGATEWAY_URL, QUOTAS, FAMILYREGIONS) {
 
     $scope.pricingSvc = pricingSvc;
-    pricingSvc.gpuSpeeds = pricingSvc.gpuWordlistSpeeds;
+    pricingSvc.gpuSpeeds = pricingSvc.speedsTableFor('wordlist');
     // window.campaignCtrl = $scope;
 
     $scope.hashType = 1000;
@@ -732,7 +732,7 @@ angular
 
     $scope.instanceOptions = [];
 
-    $scope.families = FAMILIES;
+    $scope.families = pricingSvc.families;
     $scope.familyRegions = FAMILYREGIONS;
 
     // $scope.instances = {};
@@ -774,7 +774,20 @@ angular
       $scope.settingOptions = true;
       $scope.instanceOptions = [];
 
-      await Promise.all(Object.keys(FAMILIES).map(async (gpu) => {
+      try {
+        await pricingSvc.loadCatalog();
+      } catch (err) {
+        console.error('Unable to load GPU catalog', err);
+        $scope.settingOptions = false;
+        return false;
+      }
+
+      $scope.families = pricingSvc.families;
+      // Catalog is now loaded: rebuild the speeds table so benchmarked speeds apply.
+      pricingSvc.gpuSpeeds = pricingSvc.speedsTableFor($scope.attackType == 3 ? 'mask' : 'wordlist');
+      $scope.$applyAsync();
+
+      await Promise.all(Object.keys(pricingSvc.families).map(async (gpu) => {
 
         pricingSvc.getFamilySpotPriceHistory(gpu).then((data) => {
 
@@ -808,6 +821,32 @@ angular
       }));
 
       $scope.settingOptions = false;
+    };
+
+    $scope.catalogRefreshing = false;
+
+    $scope.refreshCatalog = async function() {
+      if ($scope.catalogRefreshing) {
+        return false;
+      }
+
+      $scope.catalogRefreshing = true;
+      $scope.pricesLoaded = false;
+
+      try {
+        await pricingSvc.loadCatalog(true);
+        $scope.families = pricingSvc.families;
+      } catch (err) {
+        console.error('Unable to refresh GPU catalog', err);
+      }
+
+      $scope.catalogRefreshing = false;
+      $scope.$applyAsync();
+
+      // Re-run the picker with the refreshed catalog (no-op if one is in flight).
+      await $scope.getInstanceOptions();
+      $scope.pricesLoaded = true;
+      $scope.$applyAsync();
     };
 
     $scope.pricesLoaded = false;
@@ -941,7 +980,7 @@ angular
       $scope.updateWordlistAttack();
 
       if ($scope.selectedInstance != "none" && !!$scope.selectedInstance) {
-        $scope.maskDuration = Math.floor($scope.maskKeyspace / (pricingSvc.gpuSpeeds?.[$scope.selectedFamily.gpu]?.[$scope.hashType] || 1) / FAMILIES[$scope.selectedFamily.gpu].instances[$scope.selectedInstance.instanceType][0])
+        $scope.maskDuration = Math.floor($scope.maskKeyspace / (pricingSvc.gpuSpeeds?.[$scope.selectedFamily.gpu]?.[$scope.hashType] || 1) / pricingSvc.families[$scope.selectedFamily.gpu].instances[$scope.selectedInstance.instanceType].gpuCount)
       }
 
       $scope.updateTotalKeyspace();
@@ -996,7 +1035,7 @@ angular
         $scope.wordlistAttackStats.total.keyspace = $scope.wordlistAttackStats.wordlist.lines * $scope.wordlistAttackStats.rules.keyspace;
         $scope.wordlistAttackStats.total.size = $scope.wordlistAttackStats.wordlist.size + $scope.wordlistAttackStats.rules.size;
 
-        $scope.wordlistAttackStats.total.requiredDuration = Math.floor($scope.wordlistAttackStats.total.keyspace / (pricingSvc.gpuSpeeds?.[$scope.selectedFamily.gpu]?.[$scope.hashType] || 1) / FAMILIES[$scope.selectedFamily.gpu].instances[$scope.selectedInstance.instanceType][0])
+        $scope.wordlistAttackStats.total.requiredDuration = Math.floor($scope.wordlistAttackStats.total.keyspace / (pricingSvc.gpuSpeeds?.[$scope.selectedFamily.gpu]?.[$scope.hashType] || 1) / pricingSvc.families[$scope.selectedFamily.gpu].instances[$scope.selectedInstance.instanceType].gpuCount)
 
         $scope.$evalAsync();
       });
@@ -1026,7 +1065,7 @@ angular
       if (!!$scope.selectedInstance) {
 
         $scope.totalKeyspace = (($scope.use_mask) ? $scope.maskKeyspace : 1) * (($scope.use_wordlist) ? $scope.wordlistAttackStats.total.keyspace : 1);
-        $scope.totalDuration = $scope.totalKeyspace / (($scope.selectedInstance != "none") ? (FAMILIES[$scope.selectedFamily.gpu].instances[$scope.selectedInstance.instanceType][0] * (pricingSvc.gpuSpeeds[$scope.selectedFamily.gpu][$scope.hashType])) : 1);
+        $scope.totalDuration = $scope.totalKeyspace / (($scope.selectedInstance != "none") ? (pricingSvc.families[$scope.selectedFamily.gpu].instances[$scope.selectedInstance.instanceType].gpuCount * (pricingSvc.gpuSpeeds[$scope.selectedFamily.gpu][$scope.hashType])) : 1);
 
         $scope.updateCoverage();
       }
@@ -1140,9 +1179,9 @@ angular
     $scope.$watch('attackType', function() {
       $scope.compileManualCommands();
 
-      pricingSvc.gpuSpeeds = pricingSvc.gpuWordlistSpeeds;
+      pricingSvc.gpuSpeeds = pricingSvc.speedsTableFor('wordlist');
       if ($scope.attackType == 3) {
-        pricingSvc.gpuSpeeds = pricingSvc.gpuMaskSpeeds;
+        pricingSvc.gpuSpeeds = pricingSvc.speedsTableFor('mask');
       }
 
       $scope.getInstanceOptions();
@@ -1268,7 +1307,7 @@ angular
       }
 
       if ($scope.selectedInstance) {
-        $scope.maskDuration = Math.floor($scope.maskKeyspace / (pricingSvc.gpuSpeeds?.[$scope.selectedFamily.gpu]?.[$scope.hashType] || 1) / FAMILIES[$scope.selectedFamily.gpu].instances[$scope.selectedInstance.instanceType][0])
+        $scope.maskDuration = Math.floor($scope.maskKeyspace / (pricingSvc.gpuSpeeds?.[$scope.selectedFamily.gpu]?.[$scope.hashType] || 1) / pricingSvc.families[$scope.selectedFamily.gpu].instances[$scope.selectedInstance.instanceType].gpuCount)
       }
 
       $scope.mask += value;
@@ -1303,11 +1342,11 @@ angular
         return 0;
       }
 
-      return Object.keys(FAMILIES).reduce((limit, gpu) => {
-        if (!FAMILIES[gpu].instances?.[instanceType]) return limit;
+      return Object.keys(pricingSvc.families).reduce((limit, gpu) => {
+        if (!pricingSvc.families[gpu].instances?.[instanceType]) return limit;
 
-        let cpus = FAMILIES[gpu].instances?.[instanceType][1];
-        let code = FAMILIES[gpu].quotaCode;
+        let cpus = pricingSvc.families[gpu].instances?.[instanceType].vcpu;
+        let code = pricingSvc.families[gpu].quotaCode;
         limit = Object.keys(QUOTAS).reduce((acc, cur) => {
           if (!QUOTAS[cur]?.[code]) return acc;
 
@@ -1827,7 +1866,7 @@ angular
        $scope.onReady();
     });
   }])
-  .controller('cmCtrl', ['$scope', '$routeParams', '$location', '$timeout', '$interval', 'USERDATA_BUCKET', 'pricingSvc', 'FAMILIES', function($scope, $routeParams, $location, $timeout, $interval, USERDATA_BUCKET, pricingSvc, FAMILIES) {
+  .controller('cmCtrl', ['$scope', '$routeParams', '$location', '$timeout', '$interval', 'USERDATA_BUCKET', 'pricingSvc', function($scope, $routeParams, $location, $timeout, $interval, USERDATA_BUCKET, pricingSvc) {
 
     $scope.data = {};
     $scope.campaigns = {};
@@ -1839,19 +1878,43 @@ angular
     $scope.selected_campaign = null;
     $scope.manifest = {};
 
-    $scope.gpus = Object.keys(FAMILIES).reduce((gpus, family) => {
-      const instances = Object.keys(FAMILIES[family].instances).forEach((instance) => {
-        let [gpu, vcpu] = FAMILIES[family].instances[instance];
+    $scope.gpus = {};
 
-        gpus[instance] = {
-          gpu,
-          vcpu,
-          family
-        };
+    const buildGpus = () => {
+      $scope.gpus = Object.keys(pricingSvc.families).reduce((gpus, family) => {
+        Object.keys(pricingSvc.families[family].instances).forEach((instance) => {
+          const { gpuCount: gpu, vcpu } = pricingSvc.families[family].instances[instance];
+
+          gpus[instance] = {
+            gpu,
+            vcpu,
+            family
+          };
+        });
+
+        return gpus;
+      }, {});
+    };
+
+    // Wait for auth to initialize the signer before loading the catalog:
+    // loadCatalog() issues a SigV4-signed GET and cognitoSigner is null until
+    // onReady resolves, so firing at controller-init races logon and throws
+    // "Cannot read properties of null (reading 'sign')", leaving gpus empty.
+    function initCatalog() {
+      pricingSvc.loadCatalog().then(() => {
+        buildGpus();
+        $scope.$applyAsync();
+      }).catch((err) => {
+        console.error('Unable to load GPU catalog', err);
       });
+    }
 
-      return gpus;
-    }, {});
+    var cognitoReady = $scope.$parent.cognitoSvc && $scope.$parent.cognitoSvc.onReady;
+    if (cognitoReady && typeof cognitoReady.then === 'function') {
+      cognitoReady.then(initCatalog, initCatalog);
+    } else {
+      initCatalog();
+    }
 
     // Apply the tooltips after campaigns are loaded.
     $scope.$watch('campaigns_loaded', function() {
@@ -2207,6 +2270,8 @@ angular
     $scope.availableSettings = {
       admin: {
         // "favoriteHashTypes": "array"
+        "benchmarkHashModes": "array",
+        "benchmarkWordlistModes": "array"
       },
       self: {
         // "favoriteHashTypes": "array",
@@ -2811,13 +2876,386 @@ angular
        
        $scope.onReady();
     });
-  }]).controller('htCtrl', ['$scope', '$timeout', '$routeParams', '$location', 'DICTIONARY_BUCKET', 'QUOTAS', 'FAMILIES', 'FAMILYREGIONS', 'REGIONS', function($scope, $timeout, $routeParams, $location, DICTIONARY_BUCKET, QUOTAS, FAMILIES, FAMILYREGIONS, REGIONS) {
+  }]).controller('htCtrl', ['$scope', '$timeout', '$routeParams', '$location', 'DICTIONARY_BUCKET', 'pricingSvc', 'QUOTAS', 'FAMILYREGIONS', 'REGIONS', 'APIGATEWAY_URL', 'USERDATA_BUCKET', function($scope, $timeout, $routeParams, $location, DICTIONARY_BUCKET, pricingSvc, QUOTAS, FAMILYREGIONS, REGIONS, APIGATEWAY_URL, USERDATA_BUCKET) {
 
     $scope.loading = false;
     $scope.quotas = QUOTAS;
-    $scope.families = FAMILIES;
+    $scope.families = pricingSvc.families;
     $scope.familyregions = FAMILYREGIONS;
     $scope.all_regions = REGIONS;
+
+    // ---- Admin-only GPU benchmark control (IAM-gated server side; ng-show is cosmetic) ----
+    $scope.benchmarkTypes = [];
+    $scope.benchmarkRegion = '';
+    $scope.benchmarkConfirming = false;
+    $scope.benchmarkBusy = false;
+    $scope.benchmarkRun = null;
+    $scope.benchmarkError = null;
+    $scope.benchmarkMisses = [];
+    $scope.benchmarkLaunchSummary = null;
+    var benchmarkPollTimer = null;
+    var benchmarkPollActive = false;
+    var benchmarkLeaving = false; // set on navigation so an in-flight response cannot re-arm polling
+    var BENCHMARK_POLL_MS = 15000;
+    // Terminal states stop polling; unknown states keep polling (bounded by route change).
+    var BENCHMARK_TERMINAL = ['idle', 'failed', 'stale', 'complete', 'completed', 'results-in', 'done'];
+
+    function buildBenchmarkTypes() {
+      var previous = {};
+      $scope.benchmarkTypes.forEach(function(t) { previous[t.type] = t; });
+      var list = [];
+      var fams = pricingSvc.families || {};
+      Object.keys(fams).forEach(function(familyKey) {
+        var fam = fams[familyKey] || {};
+        Object.keys(fam.instances || {}).forEach(function(instanceType) {
+          var hasSpeeds = !!(fam.speeds && fam.speeds[instanceType]);
+          var prev = previous[instanceType];
+          list.push({
+            type: instanceType,
+            familyKey: familyKey,
+            hasSpeeds: hasSpeeds,
+            checked: prev ? prev.checked : !hasSpeeds,
+            region: prev ? prev.region : undefined,
+            cheapestRegion: prev ? prev.cheapestRegion : undefined,
+            pricePerHr: prev ? prev.pricePerHr : undefined,
+            overridden: prev ? !!prev.overridden : false
+          });
+        });
+      });
+      $scope.benchmarkTypes = list;
+      list.forEach(ensureBenchmarkPrice);
+    }
+
+    // Lazily resolve the cheapest region/price for a SELECTED type only.
+    function ensureBenchmarkPrice(t) {
+      if (!t.checked || t.priceLoading || t.cheapestRegion !== undefined) { return; }
+      t.priceLoading = true;
+      var done = function() { t.priceLoading = false; };
+      pricingSvc.getSpotPriceHistory(t.type).then(function(data) {
+        $scope.$evalAsync(function() {
+          done();
+          if (!data || !data.cheapestRegion) { return; }
+          if (!t.overridden) { t.pricePerHr = data.price; } // an override owns pricePerHr (set by repriceBenchmarkType)
+          t.cheapestPrice = data.price;
+          t.cheapestRegion = String(data.cheapestRegion).replace(/[a-z]$/, ''); // AZ -> region
+          if (!t.overridden) { t.region = t.cheapestRegion; }
+        });
+      }, function() {
+        $scope.$evalAsync(done); // price lookup failed: leave fields undefined
+      });
+    }
+
+    $scope.onBenchmarkToggle = function(t) { ensureBenchmarkPrice(t); };
+
+    $scope.selectAllBenchmarks = function() {
+      $scope.benchmarkTypes.forEach(function(t) { t.checked = true; ensureBenchmarkPrice(t); });
+    };
+
+    $scope.unselectAllBenchmarks = function() {
+      $scope.benchmarkTypes.forEach(function(t) { t.checked = false; });
+    };
+
+    $scope.resetBenchmarkSelection = function() {
+      $scope.benchmarkTypes.forEach(function(t) { t.checked = !t.hasSpeeds; ensureBenchmarkPrice(t); });
+    };
+
+    // Re-price a type for the region actually chosen (pricePerHr must match t.region).
+    function repriceBenchmarkType(t, region) {
+      if (region === t.cheapestRegion && t.cheapestPrice !== undefined) {
+        t.pricePerHr = t.cheapestPrice; // back on the cheapest region: known price
+        t.priceLoading = false; // any in-flight per-region response is dropped by its region guard
+        return;
+      }
+      t.pricePerHr = undefined; // stale until the per-region price arrives; counted as unpriced
+      t.priceLoading = true;
+      // getSpotPriceHistory(type, forceRegion) overwrites the shared cheapest-region
+      // cache (pricingSvc.spotPrice[type]); save and restore it so other callers are unaffected.
+      var cached = pricingSvc.spotPrice ? pricingSvc.spotPrice[t.type] : undefined;
+      var restore = function() {
+        if (pricingSvc.spotPrice) {
+          if (cached === undefined) { delete pricingSvc.spotPrice[t.type]; } else { pricingSvc.spotPrice[t.type] = cached; }
+        }
+      };
+      pricingSvc.getSpotPriceHistory(t.type, region).then(function(data) {
+        restore();
+        $scope.$evalAsync(function() {
+          if (t.region !== region) { return; } // user changed region again; ignore stale response
+          t.priceLoading = false;
+          t.pricePerHr = (data && !(data instanceof Error) && data.price > 0) ? data.price : undefined;
+        });
+      }, function() {
+        restore();
+        $scope.$evalAsync(function() { if (t.region === region) { t.priceLoading = false; } });
+      });
+    }
+
+    $scope.setBenchmarkRegion = function(t, region) {
+      t.region = region;
+      t.overridden = true;
+      repriceBenchmarkType(t, region);
+    };
+
+    $scope.useCheapestForAll = function() {
+      $scope.benchmarkTypes.forEach(function(t) {
+        t.overridden = false;
+        if (t.cheapestRegion) { t.region = t.cheapestRegion; repriceBenchmarkType(t, t.region); }
+      });
+    };
+
+    function benchmarkErrorText(data) {
+      var msg = (data && data.responseText) || (data && data.statusText) || 'Request failed';
+      try {
+        var parsed = JSON.parse(msg);
+        msg = (typeof parsed === 'string') ? parsed : (parsed.message || parsed.error || JSON.stringify(parsed));
+      } catch (e) {}
+      return msg;
+    }
+
+    function signedBenchmarkCall(method, path, bodyObj) {
+      var params = {
+        method: method,
+        url: 'https://' + APIGATEWAY_URL + path,
+        headers: {}
+      };
+      if (bodyObj !== undefined) {
+        params.body = JSON.stringify(bodyObj);
+      }
+      return $.ajax($scope.$parent.cognitoSvc.signAPIRequest(params));
+    }
+
+    $scope.selectedBenchmarkTypes = function() {
+      return $scope.benchmarkTypes.filter(function(t) { return t.checked; }).map(function(t) { return t.type; });
+    };
+
+    // Tunable estimate/budget constants (advisory; the backend enforces the real caps).
+    var TYPICAL_RUN_MINUTES = 45;      // typical benchmark run length used for the estimate
+    var CEILING_RUN_MINUTES = 350;     // worst-case run length shown as "up to $X"
+    var DEFAULT_TOTAL_CAP = 30;        // default total spend cap (USD) per run
+    var DEFAULT_PER_INSTANCE_CAP = 5;  // default per-instance spend cap (USD)
+    $scope.benchmarkTotalCap = DEFAULT_TOTAL_CAP;
+    $scope.benchmarkPerInstanceCap = DEFAULT_PER_INSTANCE_CAP;
+
+    // Empty/invalid number input yields null/NaN: fall back to the default.
+    function capOrDefault(v, dflt) {
+      var n = Number(v);
+      return (v === null || v === undefined || v === '' || !isFinite(n)) ? dflt : n;
+    }
+
+    function money(n) { return Math.round(n * 100) / 100; }
+
+    // Display-only mirror of the backend cheapest-first admission control.
+    // Memoized on its inputs so ng-repeat over the result does not re-digest forever.
+    // NOTE: total cap is an ADMISSION gate on a ~45-min estimate, not a hard spend ceiling.
+    // Each instance is bounded by the per-instance cap two ways: the launcher clamps the fleet
+    // lifetime (ValidUntil) to ~ perInstanceCap/rate, and spot_monitor terminates on the MaxCost
+    // tag. Worst-case actual total ~= launched count x per-instance cap.
+    // The preview prices each type at the cheapest AZ while the backend prices at the max AZ,
+    // so this preview is a lower bound; the server's post-launch summary is authoritative.
+    var previewKey = null, previewVal = { launched: [], skipped: [], estimatedTotal: 0, selectedCount: 0 };
+    $scope.benchmarkPreview = function() {
+      var total = capOrDefault($scope.benchmarkTotalCap, DEFAULT_TOTAL_CAP);
+      var per = capOrDefault($scope.benchmarkPerInstanceCap, DEFAULT_PER_INSTANCE_CAP);
+      var sel = $scope.benchmarkTypes.filter(function(t) { return t.checked; });
+      var key = JSON.stringify([total, per, sel.map(function(t) { return [t.type, t.region, t.pricePerHr]; })]);
+      if (key === previewKey) { return previewVal; }
+      var priced = [], skipped = [];
+      sel.forEach(function(t) {
+        var p = Number(t.pricePerHr);
+        if (!(p > 0)) { return; } // price unknown: cannot estimate; backend decides
+        priced.push({ type: t.type, region: t.region, pricePerHr: p,
+          estCost: money(p * TYPICAL_RUN_MINUTES / 60),
+          ceilingCost: money(p * CEILING_RUN_MINUTES / 60) });
+      });
+      priced.sort(function(a, b) { return a.estCost - b.estCost; });
+      var launched = [], running = 0;
+      priced.forEach(function(e) {
+        if (!(e.estCost <= per)) { skipped.push({ type: e.type, reason: 'per-instance-cap' }); }
+        else if (!(running + e.estCost <= total)) { skipped.push({ type: e.type, reason: 'total-cap' }); }
+        else { launched.push(e); running += e.estCost; }
+      });
+      // Quota is not checked in the preview; the backend enforces it.
+      previewKey = key;
+      previewVal = { launched: launched, skipped: skipped, estimatedTotal: money(running),
+        selectedCount: sel.length, unpriced: sel.length - priced.length };
+      return previewVal;
+    };
+
+    $scope.benchmarkReasonText = function(reason) {
+      return { 'per-instance-cap': 'over per-instance cap', 'total-cap': 'over total cap', 'quota': 'no quota', 'price-unavailable': 'no price available' }[reason] || reason;
+    };
+
+    $scope.benchmarkLogUrl = function() {
+      var prefix = ($scope.benchmarkRun && $scope.benchmarkRun.logPrefix) || 'benchmarks/';
+      return 'https://s3.console.aws.amazon.com/s3/buckets/' + USERDATA_BUCKET.name + '?prefix=' + encodeURIComponent(prefix) + '&region=' + USERDATA_BUCKET.region;
+    };
+
+    $scope.benchmarkBadgeClass = function() {
+      var state = $scope.benchmarkRun && $scope.benchmarkRun.state;
+      if (state === 'failed' || state === 'stale') { return 'badge-danger'; }
+      if (state === 'launched') { return 'badge-warning'; }
+      if (state === 'idle') { return 'badge-secondary'; }
+      if (BENCHMARK_TERMINAL.indexOf(state) !== -1) { return 'badge-success'; }
+      return 'badge-info';
+    };
+
+    $scope.confirmBenchmark = function() {
+      $scope.benchmarkError = null;
+      $scope.benchmarkLaunchSummary = null;
+      if ($scope.selectedBenchmarkTypes().length === 0) {
+        $scope.benchmarkError = 'Select at least one instance type to benchmark.';
+        $scope.benchmarkConfirming = false;
+        return;
+      }
+      $scope.benchmarkConfirming = true;
+    };
+
+    $scope.cancelBenchmark = function() {
+      $scope.benchmarkConfirming = false;
+    };
+
+    function stopBenchmarkPolling() {
+      benchmarkPollActive = false;
+      if (benchmarkPollTimer) {
+        $timeout.cancel(benchmarkPollTimer);
+        benchmarkPollTimer = null;
+      }
+    }
+
+    function scheduleBenchmarkPoll() {
+      if (!benchmarkPollActive) { return; }
+      benchmarkPollTimer = $timeout(function() {
+        benchmarkPollTimer = null;
+        if (!benchmarkPollActive) { return; }
+        $scope.refreshBenchmarkStatus(true);
+      }, BENCHMARK_POLL_MS);
+    }
+
+    $scope.refreshBenchmarkStatus = function(continuePolling) {
+      signedBenchmarkCall('GET', '/v1/benchmark/status').done(function(data) {
+        if (typeof data === 'string') {
+          try { data = JSON.parse(data); } catch (e) { data = { state: data }; }
+        }
+        $scope.benchmarkRun = data;
+        if (continuePolling && BENCHMARK_TERMINAL.indexOf(data && data.state) === -1) {
+          benchmarkPollActive = !benchmarkLeaving;
+          scheduleBenchmarkPoll();
+        } else {
+          stopBenchmarkPolling();
+        }
+        $scope.$applyAsync();
+      }).fail(function(data) {
+        $scope.benchmarkError = benchmarkErrorText(data);
+        stopBenchmarkPolling();
+        $scope.$applyAsync();
+      });
+    };
+
+    $scope.launchBenchmark = function() {
+      $scope.benchmarkLaunchSummary = null;
+      var selected = $scope.benchmarkTypes.filter(function(t) { return t.checked; });
+      if (selected.length === 0) {
+        $scope.benchmarkError = 'Select at least one instance type to benchmark.';
+        $scope.benchmarkConfirming = false;
+        return;
+      }
+      var body = {
+        types: selected.map(function(t) { return { type: t.type, region: t.region }; }),
+        totalCap: capOrDefault($scope.benchmarkTotalCap, DEFAULT_TOTAL_CAP),
+        perInstanceCap: capOrDefault($scope.benchmarkPerInstanceCap, DEFAULT_PER_INSTANCE_CAP)
+      };
+      // Top-level region only as a fallback for a type with no resolved region.
+      if ($scope.benchmarkRegion && selected.some(function(t) { return !t.region; })) {
+        body.region = $scope.benchmarkRegion;
+      }
+
+      $scope.benchmarkBusy = true;
+      $scope.benchmarkError = null;
+      signedBenchmarkCall('POST', '/v1/benchmark', body).done(function(data) {
+        if (typeof data === 'string') {
+          try { data = JSON.parse(data); } catch (e) { data = {}; }
+        }
+        $scope.benchmarkBusy = false;
+        $scope.benchmarkConfirming = false;
+        $scope.benchmarkLaunchSummary = data;
+        var sum = data.summary || {};
+        var launchedList = sum.launched || [];
+        // Per-type regions come from summary.launched[]; runs may span regions.
+        $scope.benchmarkRun = {
+          state: 'launched', runId: data.runId,
+          types: launchedList.map(function(l) { return l.type; }),
+          launched: launchedList, skipped: sum.skipped || [],
+          logPrefix: 'benchmarks/'
+        };
+        benchmarkPollActive = true;
+        scheduleBenchmarkPoll();
+        $scope.$applyAsync();
+      }).fail(function(data) {
+        $scope.benchmarkBusy = false;
+        $scope.benchmarkConfirming = false;
+        $scope.benchmarkError = benchmarkErrorText(data);
+        $scope.$applyAsync();
+      });
+    };
+
+    $scope.$on('$destroy', function() { benchmarkLeaving = true; stopBenchmarkPolling(); });
+    $scope.$on('$routeChangeStart', function() { benchmarkLeaving = true; stopBenchmarkPolling(); });
+
+    // Admin-only: campaign hash modes requested but absent from the curated
+    // benchmark list, ranked by use. A failure here is non-fatal (logged only).
+    function loadBenchmarkMisses() {
+      var rows;
+      try {
+        // pricingSvc.hashTypes maps NAME -> MODE number, so reverse it for display.
+        var names = {};
+        Object.keys(pricingSvc.hashTypes || {}).forEach(function(name) {
+          names[String(pricingSvc.hashTypes[name])] = name;
+        });
+        return signedBenchmarkCall('GET', '/v1/benchmark/misses').then(function(data) {
+          rows = (data && data.misses) || (Array.isArray(data) ? data : []);
+          $scope.benchmarkMisses = rows.map(function(m) {
+            return {
+              mode: m.mode,
+              name: names[String(m.mode)] || ('mode ' + m.mode),
+              count: m.count,
+              lastSeen: m.lastSeen
+            };
+          }).sort(function(a, b) { return (b.count || 0) - (a.count || 0); });
+          $scope.$applyAsync();
+        }, function(err) {
+          console.error('Unable to load benchmark misses', err);
+          $scope.benchmarkMisses = [];
+          $scope.$applyAsync();
+        });
+      } catch (e) {
+        console.error('Unable to load benchmark misses', e);
+        $scope.benchmarkMisses = [];
+      }
+    }
+
+    // Wait for auth to finish initializing the signer before loading the catalog:
+    // loadCatalog() issues a SigV4-signed GET, and cognitoSigner is null until
+    // onReady resolves. Firing at controller-init races logon and throws
+    // "Cannot read properties of null (reading 'sign')", leaving families empty.
+    function initBenchmarkControl() {
+      pricingSvc.loadCatalog().then(() => {
+        $scope.families = pricingSvc.families;
+        buildBenchmarkTypes();
+        if ($scope.$parent.cognitoSvc && $scope.$parent.cognitoSvc.isAdmin()) {
+          $scope.refreshBenchmarkStatus(true);
+          loadBenchmarkMisses();
+        }
+        $scope.$applyAsync();
+      }).catch((err) => {
+        console.error('Unable to load GPU catalog', err);
+      });
+    }
+
+    var cognitoReady = $scope.$parent.cognitoSvc && $scope.$parent.cognitoSvc.onReady;
+    if (cognitoReady && typeof cognitoReady.then === 'function') {
+      cognitoReady.then(initBenchmarkControl, initBenchmarkControl);
+    } else {
+      initBenchmarkControl();
+    }
 
     $scope.onReady = function() {
       $scope.$parent.startApp();
@@ -2829,7 +3267,7 @@ angular
     };
 
     $scope.$on('$routeChangeSuccess', function() {
-       
+       benchmarkLeaving = false; // a cancelled navigation must not leave polling disabled
        $scope.onReady();
     });
   }])

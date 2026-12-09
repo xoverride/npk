@@ -3,7 +3,11 @@
 const aws = require("aws-sdk");
 const settings = JSON.parse(JSON.stringify(process.env));
 
-exports.main = async function (event, context, callback) {
+exports.main = async function (event, context, callback, deps = {}) {
+	const ec2Factory = deps.ec2Factory || ((region) => new aws.EC2({ region }));
+	const ddbFactory = deps.ddbFactory || ((region) => new aws.DynamoDB({ region }));
+	const ssmFactory = deps.ssmFactory || ((region) => new aws.SSM({ region }));
+
 	console.log(JSON.stringify(event));
 	if (event['detail-type'] != "EC2 Spot Instance Interruption Warning") {
 		console.log(`[!] Wrong event type received. Got: ${event['detail-type']}`);
@@ -22,7 +26,7 @@ exports.main = async function (event, context, callback) {
 
 		console.log(`[+] Caught interruption event for instance ${instanceId}`);
 
-		const ec2 = new aws.EC2({ region: event.region });
+		const ec2 = ec2Factory(event.region);
 
 		// Get details for the instance to be terminated:
 		instance = await ec2.describeInstances({
@@ -48,7 +52,40 @@ exports.main = async function (event, context, callback) {
 	let user, campaignId;
 	
 	try {
-		// Pull the campaign from the ManifestPath tag
+		const manifestPath = instance.Tags?.ManifestPath;
+
+			// Benchmark instances (ManifestPath = benchmarks/<type>): flush results, no resume bookkeeping.
+			if (manifestPath && manifestPath.indexOf('/campaigns/') < 0 && manifestPath.startsWith('benchmarks/')) {
+				console.log(`[BENCHMARK] Spot interruption for ${manifestPath} (${instanceId}); triggering flush via SSM`);
+
+				try {
+					const ssm = ssmFactory(event.region);
+
+					const ssmCommand = await ssm.sendCommand({
+						DocumentName: 'AWS-RunShellScript',
+						InstanceIds: [instanceId],
+						Comment: `Spot interruption: flush benchmark results for ${manifestPath}`,
+						Parameters: {
+							commands: [
+								'bash /root/flush.sh',
+								'echo "[SPOT-WARNING] benchmark flush triggered"'
+							]
+						},
+						TimeoutSeconds: 30,
+						MaxConcurrency: '1',
+						MaxErrors: '0'
+					}).promise();
+
+					console.log(`[BENCHMARK] SSM flush command sent: ${ssmCommand.Command.CommandId}`);
+				} catch (ssmErr) {
+					// Don't fail the lambda - the per-minute cron sync is the durability floor.
+					console.error(`[BENCHMARK] WARNING: Failed to send SSM flush command: ${ssmErr}`);
+				}
+
+				return callback(null);
+			}
+
+			// Pull the campaign from the ManifestPath tag
 		if (!instance.Tags?.ManifestPath || instance.Tags.ManifestPath.indexOf('/campaigns/') < 0) {
 			console.log(`[!] Instance tag 'ManifestPath' is invalid. Got tags: ${JSON.stringify(instance.Tags)}`);
 			return callback("Instance tag 'ManifestPath' is invalid");
@@ -57,7 +94,7 @@ exports.main = async function (event, context, callback) {
 		[user, campaignId] = instance.Tags.ManifestPath.split('/campaigns/');
 
 		// Update that campaign details
-		const ddb = new aws.DynamoDB({ region: settings.region });
+		const ddb = ddbFactory(settings.region);
 
 		const interruptionTime = Math.floor(Date.now() / 1000);
 
@@ -106,7 +143,7 @@ exports.main = async function (event, context, callback) {
 		console.log(`[RESUME-PREP] Triggering immediate restore file backup via SSM...`);
 
 		try {
-			const ssm = new aws.SSM({ region: event.region });
+			const ssm = ssmFactory(event.region);
 
 			const ssmCommand = await ssm.sendCommand({
 				DocumentName: 'AWS-RunShellScript',

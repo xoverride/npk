@@ -8,6 +8,7 @@ const readline = require("readline");
 const { exec } = require("child_process");
 const { Sonnet } = require("@c6fc/sonnetry");
 const { Jsonnet } = require("@hanazuki/node-jsonnet");
+const { quotaCodeFor, familyKeyFor } = require("../lambda_functions/catalog/catalog_core");
 
 const sonnetry = new Sonnet({
 	renderPath: './render-npk',
@@ -169,18 +170,37 @@ async function getAZsWithQuota() {
 
 	console.log("[+] Retrieved all active regions");
 
+	// Discover GPU instance types live (same source of truth as the runtime catalog).
+	// The type -> GPU family mapping is global, so one describeInstanceTypes call is
+	// enough; the per-region offerings scan below gates where each type is available.
+	const instanceTypesToGpu = {};
+
+	try {
+		let NextToken;
+
+		do {
+			const page = await ec2.describeInstanceTypes({
+				Filters: [{ Name: 'instance-type', Values: ['g*', 'p*'] }],
+				NextToken
+			}).promise();
+
+			page.InstanceTypes.forEach(it => {
+				if (it.GpuInfo && it.GpuInfo.Gpus && it.GpuInfo.Gpus.length) {
+					instanceTypesToGpu[it.InstanceType] = familyKeyFor(it.GpuInfo.Gpus[0]);
+				}
+			});
+
+			NextToken = page.NextToken;
+		} while (NextToken);
+	} catch (e) {
+		console.log(`[!] Unable to discover GPU instance types. ${e}`);
+		return false;
+	}
+
+	console.log(`[+] Discovered ${Object.keys(instanceTypesToGpu).length} GPU instance types`);
+
 	// Check quotas for all regions.
-	const families = JSON.parse(fs.readFileSync('./jsonnet/gpu_instance_families.json'));
-
-	const quotaCodes = Object.keys(families).reduce((codes, family) => {
-		const code = families[family].quotaCode;
-
-		if (codes.indexOf(code) == -1) {
-			codes.push(code);
-		}
-
-		return codes;
-	}, []);
+	const quotaCodes = [...new Set(Object.keys(instanceTypesToGpu).map(quotaCodeFor).filter(Boolean))];
 
 	let maxQuota = 0;
 	const regionQuotas = {};
@@ -223,14 +243,6 @@ async function getAZsWithQuota() {
 	result.quotas = regionQuotas;
 	
 	console.log("[+] Retrieved quotas.");
-
-	// Map instance types to GPU
-	const instanceTypesToGpu = Object.keys(families).reduce((instances, gpu) => {
-		Object.keys(families[gpu].instances).forEach(instanceType => {
-			instances[instanceType] = gpu
-		});
-		return instances;
-	}, {})
 
 	const instanceAvailabilityInRegions = {};
 	const offeringsPromises = regions.reduce((offerings, region) => {

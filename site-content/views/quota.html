@@ -5,6 +5,140 @@
 <div class="content-wrapper">
   <div class="container-fluid">
     <div class="row container">
+      <div class="col-lg-12" ng-show="cognitoSvc.isAdmin()">
+        <div class="card bg-transparent shadow-none border border-warning mb-4">
+          <div class="card-header bg-transparent text-white border-warning">
+            GPU Benchmarks (admin)
+            <div>
+              <small>Types without recorded speeds are pre-checked. Each selected type launches one real spot GPU instance that costs money.</small>
+            </div>
+          </div>
+          <div class="card-body text-left text-white">
+            <div class="mb-3">
+              <button class="btn btn-sm btn-outline-light mr-2" ng-click="selectAllBenchmarks()" ng-disabled="benchmarkBusy">Select all</button>
+              <button class="btn btn-sm btn-outline-light mr-2" ng-click="unselectAllBenchmarks()" ng-disabled="benchmarkBusy">Unselect all</button>
+              <button class="btn btn-sm btn-outline-light mr-2" ng-click="resetBenchmarkSelection()" ng-disabled="benchmarkBusy">Reset</button>
+              <button class="btn btn-sm btn-outline-warning" ng-click="useCheapestForAll()" ng-disabled="benchmarkBusy">Use cheapest region for all</button>
+              <span class="ml-3"><small>{{ selectedBenchmarkTypes().length }} selected</small></span>
+            </div>
+            <div class="row">
+              <div class="col-md-4 mb-3" ng-repeat="t in benchmarkTypes | orderBy: ['familyKey', 'type']">
+                <div class="p-2 rounded h-100"
+                     ng-style="t.checked ? {'border': '2px solid #ffc107', 'background': 'rgba(255,193,7,0.15)'} : {'border': '2px solid transparent', 'opacity': '0.65'}">
+                  <label class="mb-0 d-block" style="cursor: pointer;">
+                    <input type="checkbox" ng-model="t.checked" ng-change="onBenchmarkToggle(t)" ng-disabled="benchmarkBusy" style="transform: scale(1.4);" class="mr-2">
+                    <b>{{ t.type }}</b>
+                    <span class="badge badge-sm" ng-class="t.hasSpeeds ? 'badge-success' : 'badge-warning'">{{ t.hasSpeeds ? 'benchmarked' : 'no speeds' }}</span>
+                  </label>
+                  <div ng-if="t.checked" class="mt-1">
+                    <small ng-if="t.region">{{ t.region }}<span ng-if="t.pricePerHr"> &middot; ${{ t.pricePerHr }}/hr</span></small>
+                    <small ng-if="!t.region && t.priceLoading">looking up cheapest region...</small>
+                    <select class="form-control form-control-sm mt-1" style="max-width: 200px;"
+                            ng-model="t.region" ng-change="setBenchmarkRegion(t, t.region)" ng-disabled="benchmarkBusy">
+                      <option ng-repeat="(region, azs) in all_regions" value="{{ region }}">{{ region }}{{ region == t.cheapestRegion ? ' (cheapest)' : '' }}</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="form-inline my-3">
+              <label class="mr-2" for="benchmarkRegion">Region</label>
+              <select id="benchmarkRegion" class="form-control form-control-sm" ng-model="benchmarkRegion" ng-disabled="benchmarkBusy">
+                <option value="">(backend default)</option>
+                <option ng-repeat="(region, azs) in all_regions" value="{{ region }}">{{ region }}</option>
+              </select>
+              <label class="ml-4 mr-2" for="benchmarkTotalCap">Total cap $</label>
+              <input id="benchmarkTotalCap" type="number" min="0" step="1" class="form-control form-control-sm" style="width: 90px;"
+                     ng-model="benchmarkTotalCap" ng-disabled="benchmarkBusy">
+              <label class="ml-3 mr-2" for="benchmarkPerInstanceCap">Per-instance cap $</label>
+              <input id="benchmarkPerInstanceCap" type="number" min="0" step="0.5" class="form-control form-control-sm" style="width: 90px;"
+                     ng-model="benchmarkPerInstanceCap" ng-disabled="benchmarkBusy">
+              <small class="text-muted ml-2">Total cap is an admission estimate; the per-instance cap is the hard per-fleet stop.</small>
+              <button class="btn btn-warning ml-3" ng-click="confirmBenchmark()"
+                      ng-disabled="benchmarkBusy || benchmarkConfirming || selectedBenchmarkTypes().length == 0 || (benchmarkPreview().unpriced == 0 && benchmarkPreview().launched.length == 0)">
+                Run Benchmarks
+              </button>
+            </div>
+
+            <div class="mb-3" ng-if="selectedBenchmarkTypes().length > 0">
+              <b>Will launch {{ benchmarkPreview().launched.length }} of {{ benchmarkPreview().selectedCount }}</b>
+              &mdash; est. ${{ benchmarkPreview().estimatedTotal }} of ${{ benchmarkTotalCap }} cap
+              <br>
+              <small>Lower-bound estimate: assumes ~45 min/run at the cheapest AZ price. The total cap limits what is ADMITTED on this estimate &mdash; it is NOT a hard spend ceiling. Each instance is bounded by the per-instance cap (${{ benchmarkPerInstanceCap }} each) two ways: its lifetime is clamped to roughly that budget at the measured spot rate, and spot_monitor terminates it if it still exceeds the cap. Worst-case total &asymp; launched count &times; per-instance cap. The server decides the final set and its post-launch summary is authoritative.</small>
+              <ul class="mb-1">
+                <li ng-repeat="l in benchmarkPreview().launched">
+                  {{ l.type }} &middot; {{ l.region || 'default region' }} &middot; ${{ l.pricePerHr }}/hr &middot; ~${{ l.estCost }}
+                  <small>(up to ${{ l.ceilingCost }})</small>
+                </li>
+              </ul>
+              <div ng-if="benchmarkPreview().skipped.length">
+                <small>Would be skipped:</small>
+                <ul class="mb-1">
+                  <li ng-repeat="s in benchmarkPreview().skipped"><small>{{ s.type }} &mdash; {{ benchmarkReasonText(s.reason) }}</small></li>
+                </ul>
+              </div>
+              <small ng-if="benchmarkPreview().unpriced > 0">{{ benchmarkPreview().unpriced }} selected type(s) have no price yet and are not estimated.</small>
+            </div>
+
+            <div class="alert alert-danger" ng-if="benchmarkConfirming">
+              <b>Confirm: this will spend money.</b>
+              <div>
+                Requesting {{ selectedBenchmarkTypes().length }} spot instance(s); the estimate shows
+                {{ benchmarkPreview().launched.length }} launching, ~${{ benchmarkPreview().estimatedTotal }} of ${{ benchmarkTotalCap }} cap.
+                The server applies the final cheapest-first selection.
+              </div>
+              <small>
+                Each type launches one spot instance (TargetCapacity 1) billed at the current spot price until it finishes and self-terminates; the spot price is capped per fleet. Only one run may be active at a time.
+              </small>
+              <div class="mt-2">
+                <button class="btn btn-danger mr-2" ng-click="launchBenchmark()" ng-disabled="benchmarkBusy">Confirm and launch</button>
+                <button class="btn btn-secondary" ng-click="cancelBenchmark()" ng-disabled="benchmarkBusy">Cancel</button>
+              </div>
+            </div>
+
+            <div class="alert alert-danger" ng-if="benchmarkError">{{ benchmarkError }}</div>
+
+            <div class="mb-3" ng-if="benchmarkLaunchSummary.summary">
+              <b>Launched {{ benchmarkLaunchSummary.summary.launched.length }}</b>
+              <span ng-if="benchmarkLaunchSummary.summary.estimatedTotal !== undefined">
+                &mdash; est. ${{ benchmarkLaunchSummary.summary.estimatedTotal }} of ${{ benchmarkLaunchSummary.summary.totalCap }} cap
+              </span>
+              <ul class="mb-1">
+                <li ng-repeat="l in benchmarkLaunchSummary.summary.launched">{{ l.type }} &middot; {{ l.region }} &middot; ~${{ l.estCost }}</li>
+              </ul>
+              <div ng-if="benchmarkLaunchSummary.summary.skipped.length">
+                <small>Skipped:</small>
+                <ul class="mb-1">
+                  <li ng-repeat="s in benchmarkLaunchSummary.summary.skipped"><small>{{ s.type }} &mdash; {{ benchmarkReasonText(s.reason) }}</small></li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="mb-3">
+              <b>Requested but not benchmarked</b>
+              <ul class="mb-1" ng-if="benchmarkMisses.length">
+                <li ng-repeat="m in benchmarkMisses">
+                  <small>{{ m.mode }} &mdash; {{ m.name }} &mdash; {{ m.count }}</small>
+                </li>
+              </ul>
+              <div ng-if="!benchmarkMisses.length"><small class="text-muted">No unlisted campaign hash modes recorded yet.</small></div>
+            </div>
+
+            <div ng-if="benchmarkRun">
+              Status:
+              <span class="badge" ng-class="benchmarkBadgeClass()">{{ benchmarkRun.state }}</span>
+              <span ng-if="benchmarkRun.runId"> run <code>{{ benchmarkRun.runId }}</code></span>
+              <span ng-if="benchmarkRun.region"> in {{ benchmarkRun.region }}</span>
+              <div ng-if="benchmarkRun.types.length"><small>Types: {{ benchmarkRun.types.join(', ') }}</small></div>
+              <div ng-if="benchmarkRun.error" class="text-danger"><small>{{ benchmarkRun.error }}</small></div>
+              <div ng-if="benchmarkRun.state && benchmarkRun.state != 'idle'">
+                <a ng-href="{{ benchmarkLogUrl() }}" target="_blank" rel="noopener">View logs in S3</a>
+              </div>
+              <button class="btn btn-sm btn-outline-light mt-2" ng-click="refreshBenchmarkStatus(true)">Refresh status</button>
+            </div>
+          </div>
+        </div>
+      </div>
       <div class="col-lg-12">
         <div class="card bg-transparent shadow-none border border-secondary-light">
           <div class="card-header bg-transparent text-white border-secondary-light">
@@ -40,7 +174,7 @@
                 </tr>
               </thead>
               <tbody on-finish-render>
-                <tr class="text-white border border-white" ng-repeat="instanceType in families[gpu].instances | toArray | orderBy: '[1]'">
+                <tr class="text-white border border-white" ng-repeat="instanceType in families[gpu].instances | toArray | orderBy: 'vcpu'">
                   <td ng-if="$first" class="text-center border border-white p-3" style="line-height: 0.8; font-variant: small-caps;" rowspan="10">
                     <b>{{ gpu }}</b>
                     <br><br>
@@ -53,18 +187,18 @@
                   <td class="text-center p-2" style="line-height: 1.3;">
                     <b>{{ instanceType._id }}</b>
                     <br>
-                    <small>GPUs: {{ instanceType[0] }}; vCPUs: {{ instanceType[1] }}</small>
+                    <small>GPUs: {{ instanceType.gpuCount }}; vCPUs: {{ instanceType.vcpu }}</small>
                     <br>
                   </td>
                   <td class="border border-white p-2 text-center" ng-repeat="(region, azs) in all_regions">
                     <div ng-if="familyregions[gpu][region] && !quotas[region][families[gpu].quotaCode]" class="text-danger" style="line-height: 1;">
                       <small>Quota is zero</small>
                     </div>
-                    <div ng-if="familyregions[gpu][region] && quotas[region][families[gpu].quotaCode] > 0 && quotas[region][families[gpu].quotaCode] < instanceType[1]" class="text-warning" style="line-height: 1;">
+                    <div ng-if="familyregions[gpu][region] && quotas[region][families[gpu].quotaCode] > 0 && quotas[region][families[gpu].quotaCode] < instanceType.vcpu" class="text-warning" style="line-height: 1;">
                       <small>Insufficient quota</small>
                     </div>
-                    <div ng-if="familyregions[gpu][region] && quotas[region][families[gpu].quotaCode] >= instanceType[1]" class="text-warning" style="line-height: 1;">
-                      <div class="btn btn-success">{{ (quotas[region][families[gpu].quotaCode] / instanceType[1]).toString().split('.')[0] }} Instances</div>
+                    <div ng-if="familyregions[gpu][region] && quotas[region][families[gpu].quotaCode] >= instanceType.vcpu" class="text-warning" style="line-height: 1;">
+                      <div class="btn btn-success">{{ (quotas[region][families[gpu].quotaCode] / instanceType.vcpu).toString().split('.')[0] }} Instances</div>
                     </div>
                     <div ng-if="!familyregions[gpu][region]" class="text-secondary" style="line-height: 1;">
                       <small>Not supported<br>by this region</small>

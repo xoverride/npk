@@ -1,0 +1,134 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { handler, sanityCheck } = require('./main');
+
+const FIX = path.join(__dirname, '../../tools/benchmarking');
+const maskText = fs.readFileSync(path.join(FIX, 'g5-benchmarks-7.0.0.txt'), 'utf8');
+const wordText = fs.readFileSync(path.join(FIX, 'w-g5-benchmarks-7.0.0.txt'), 'utf8');
+
+const catalog = {
+  families: { 'NVIDIA A10G': { gpu: 'A10G', instances: { 'g5.xlarge': { gpuCount: 1 } } } },
+};
+
+function event(key = 'benchmarks/g5.xlarge/benchmark-results.txt') {
+  return { Records: [{ s3: { bucket: { name: 'ud' }, object: { key } } }] };
+}
+
+function fakeS3(files) {
+  return {
+    getObject: ({ Key }) => ({
+      promise: async () => {
+        if (!(Key in files)) { const e = new Error('nope'); e.code = 'NoSuchKey'; throw e; }
+        return { Body: Buffer.from(files[Key]) };
+      },
+    }),
+  };
+}
+
+function fakeStore({ active = { runId: 'r1', types: ['g5.xlarge'] } } = {}) {
+  const s = { speeds: [], statuses: [] };
+  s.getCatalog = async () => catalog;
+  s.putSpeeds = async (t, v) => { s.speeds.push([t, v]); };
+  s.getSpeeds = async (t) => (s.speeds.find((x) => x[0] === t) || [])[1] || null;
+  s.getActiveRun = async () => active;
+  s.putRunStatus = async (id, rec) => { s.statuses.push([id, rec]); };
+  return s;
+}
+
+const FILES = {
+  'benchmarks/g5.xlarge/benchmark-results.txt': maskText,
+  'benchmarks/g5.xlarge/wordlist-benchmark-results.txt': wordText,
+};
+
+test('good g5 result writes per-GPU mask+wordlist speeds and version', async () => {
+  const store = fakeStore();
+  await handler(event(), { s3: fakeS3(FILES), store, staticReference: () => null, now: () => 1234 });
+  assert.equal(store.speeds.length, 1);
+  const [type, v] = store.speeds[0];
+  assert.equal(type, 'g5.xlarge');
+  assert.ok(Math.abs(v.mask['0'] - 62709000000) / 62709000000 < 0.01);
+  assert.ok(Object.keys(v.wordlist).length > 0);
+  assert.equal(v.benchmarkedAt, 1234);
+  assert.match(v.hashcatVersion, /^\d+\.\d+\.\d+$/);
+  assert.equal(store.statuses.at(-1)[1].state, 'results-in');
+});
+
+test('zero/garbage result writes nothing and marks run failed', async () => {
+  const store = fakeStore();
+  const s3 = fakeS3({
+    'benchmarks/g5.xlarge/benchmark-results.txt': 'garbage',
+    'benchmarks/g5.xlarge/wordlist-benchmark-results.txt': 'garbage',
+  });
+  await handler(event(), { s3, store, staticReference: () => null });
+  assert.equal(store.speeds.length, 0);
+  assert.equal(store.statuses.at(-1)[0], 'r1');
+  assert.equal(store.statuses.at(-1)[1].state, 'failed');
+});
+
+test('value 100x the static reference is dropped, sane siblings still write', async () => {
+  const store = fakeStore();
+  const ref = { mask: { '0': 62709000000 / 100 }, wordlist: {} };
+  await handler(event(), { s3: fakeS3(FILES), store, staticReference: () => ref });
+  const v = store.speeds[0][1];
+  assert.equal(v.mask['0'], undefined); // 100x off -> dropped
+  assert.ok(Object.keys(v.wordlist).length > 0); // siblings survive
+});
+
+test('sanityCheck unit behaviour', () => {
+  const out = sanityCheck({ a: 0, b: -1, c: NaN, d: Infinity, e: 5, f: 1000, g: 50, h: 'x' }, { e: 4, f: 10, g: 40 });
+  assert.deepEqual(out, { e: 5, g: 50 });
+  assert.deepEqual(sanityCheck({ a: 3, b: 0 }, null), { a: 3 });
+});
+
+test('one missing file is tolerated; unrelated keys and errors never throw', async () => {
+  const store = fakeStore();
+  await handler(event(), {
+    s3: fakeS3({ 'benchmarks/g5.xlarge/benchmark-results.txt': maskText }),
+    store,
+    staticReference: () => null,
+  });
+  assert.equal(store.speeds.length, 1);
+  assert.deepEqual(store.speeds[0][1].wordlist, {});
+  const store2 = fakeStore();
+  await handler(event('benchmarks/g5.xlarge/potfiles/x.pot'), { s3: fakeS3(FILES), store: store2 });
+  assert.equal(store2.speeds.length, 0);
+  const store3 = fakeStore();
+  await handler(event(), { s3: { getObject: () => { throw new Error('boom'); } }, store: store3 });
+  assert.equal(store3.speeds.length, 0);
+  assert.equal(store3.statuses.length, 1);
+  assert.equal(store3.statuses[0][0], 'r1');
+  assert.equal(store3.statuses[0][1].state, 'failed');
+  await handler({}, {});
+});
+
+test('missing active run: speeds still written, status update skipped, no throw', async () => {
+  const store = fakeStore({ active: null });
+  await handler(event(), { s3: fakeS3(FILES), store, staticReference: () => null });
+  assert.equal(store.speeds.length, 1);
+  assert.equal(store.statuses.length, 0);
+});
+
+test('failure isolation: a garbage result for one type leaves other types speeds intact', async () => {
+  const store = fakeStore({ active: { runId: 'r1', types: ['g5.xlarge', 'g5.2xlarge'] } });
+  const prior = { mask: { '0': 1e10 }, wordlist: {}, benchmarkedAt: 1, hashcatVersion: '7.0.0' };
+  store.speeds.push(['g5.12xlarge', prior]);
+  const s3 = fakeS3({ 'benchmarks/g5.xlarge/benchmark-results.txt': 'garbage' });
+  await handler(event(), { s3, store, staticReference: () => null });
+  assert.equal(store.speeds.length, 1);
+  assert.deepEqual(store.speeds[0], ['g5.12xlarge', prior]);
+  assert.equal(store.statuses.at(-1)[1].state, 'failed');
+});
+
+test('URL-encoded key is decoded to the instanceType', async () => {
+  const store = fakeStore();
+  await handler(event('benchmarks/g5%2Exlarge/benchmark-results.txt'), {
+    s3: fakeS3(FILES),
+    store,
+    staticReference: () => null,
+  });
+  assert.equal(store.speeds[0][0], 'g5.xlarge');
+});

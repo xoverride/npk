@@ -1,0 +1,13 @@
+{
+  "name": "catalog",
+  "version": "1.0.0",
+  "description": "NPK GPU catalog Lambda",
+  "main": "main.js",
+  "dependencies": {
+    "aws-sdk": "^2.599.0"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "MIT"
+}

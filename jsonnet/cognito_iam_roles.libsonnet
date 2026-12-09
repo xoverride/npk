@@ -69,6 +69,20 @@
 		aws_iam_policy_document: {
 			cognito_admins: {
 				statement: [{
+					// Admin-tier only: POST /benchmark launches GPU spot instances (spends
+					// money) and GET /benchmark/status reads that run. Deliberately NOT
+					// granted to cognito_authenticated.
+					sid: "benchmark",
+					actions: [
+						"execute-api:Invoke"
+					],
+					resources: [
+						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark" % apiName,
+						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark/status" % apiName,
+						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark/misses" % apiName,
+						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark/config" % apiName
+					]
+				}, {
 					sid: "adminSettings",
 					actions: [
 						"dynamodb:PutItem",
@@ -261,6 +275,20 @@
 					],
 					resources: [
 						"${aws_api_gateway_deployment.%s.execution_arn}*/userproxy/*" % apiName
+					]
+				}, {
+					// GET /catalog is a root-level route (sibling of /userproxy), so the
+					// /userproxy/* grant above does not cover it. Scope invoke to exactly
+					// the catalog route. The payload is public AWS hardware reference data
+					// (instance types, GPU model/count, vCPU, offered regions) with no
+					// account/user/quota-value/secret data, so every authenticated user
+					// may read it; it is neither admin-tier nor per-user data.
+					sid: "9",
+					actions: [
+						"execute-api:Invoke"
+					],
+					resources: [
+						"${aws_api_gateway_deployment.%s.execution_arn}*/catalog" % apiName
 					]
 				}]
 			}
