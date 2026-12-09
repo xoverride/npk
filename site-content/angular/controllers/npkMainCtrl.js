@@ -2270,6 +2270,8 @@ angular
     $scope.availableSettings = {
       admin: {
         // "favoriteHashTypes": "array"
+        "benchmarkHashModes": "array",
+        "benchmarkWordlistModes": "array"
       },
       self: {
         // "favoriteHashTypes": "array",
@@ -2889,6 +2891,7 @@ angular
     $scope.benchmarkBusy = false;
     $scope.benchmarkRun = null;
     $scope.benchmarkError = null;
+    $scope.benchmarkMisses = [];
     $scope.benchmarkLaunchSummary = null;
     var benchmarkPollTimer = null;
     var benchmarkPollActive = false;
@@ -3197,6 +3200,38 @@ angular
     $scope.$on('$destroy', function() { benchmarkLeaving = true; stopBenchmarkPolling(); });
     $scope.$on('$routeChangeStart', function() { benchmarkLeaving = true; stopBenchmarkPolling(); });
 
+    // Admin-only: campaign hash modes requested but absent from the curated
+    // benchmark list, ranked by use. A failure here is non-fatal (logged only).
+    function loadBenchmarkMisses() {
+      var rows;
+      try {
+        // pricingSvc.hashTypes maps NAME -> MODE number, so reverse it for display.
+        var names = {};
+        Object.keys(pricingSvc.hashTypes || {}).forEach(function(name) {
+          names[String(pricingSvc.hashTypes[name])] = name;
+        });
+        return signedBenchmarkCall('GET', '/benchmark/misses').then(function(data) {
+          rows = (data && data.misses) || (Array.isArray(data) ? data : []);
+          $scope.benchmarkMisses = rows.map(function(m) {
+            return {
+              mode: m.mode,
+              name: names[String(m.mode)] || ('mode ' + m.mode),
+              count: m.count,
+              lastSeen: m.lastSeen
+            };
+          }).sort(function(a, b) { return (b.count || 0) - (a.count || 0); });
+          $scope.$applyAsync();
+        }, function(err) {
+          console.error('Unable to load benchmark misses', err);
+          $scope.benchmarkMisses = [];
+          $scope.$applyAsync();
+        });
+      } catch (e) {
+        console.error('Unable to load benchmark misses', e);
+        $scope.benchmarkMisses = [];
+      }
+    }
+
     // Wait for auth to finish initializing the signer before loading the catalog:
     // loadCatalog() issues a SigV4-signed GET, and cognitoSigner is null until
     // onReady resolves. Firing at controller-init races logon and throws
@@ -3207,6 +3242,7 @@ angular
         buildBenchmarkTypes();
         if ($scope.$parent.cognitoSvc && $scope.$parent.cognitoSvc.isAdmin()) {
           $scope.refreshBenchmarkStatus(true);
+          loadBenchmarkMisses();
         }
         $scope.$applyAsync();
       }).catch((err) => {

@@ -114,6 +114,16 @@
               </div>
             </div>
 
+            <div class="mb-3">
+              <b>Requested but not benchmarked</b>
+              <ul class="mb-1" ng-if="benchmarkMisses.length">
+                <li ng-repeat="m in benchmarkMisses">
+                  <small>{{ m.mode }} &mdash; {{ m.name }} &mdash; {{ m.count }}</small>
+                </li>
+              </ul>
+              <div ng-if="!benchmarkMisses.length"><small class="text-muted">No unlisted campaign hash modes recorded yet.</small></div>
+            </div>
+
             <div ng-if="benchmarkRun">
               Status:
               <span class="badge" ng-class="benchmarkBadgeClass()">{{ benchmarkRun.state }}</span>
