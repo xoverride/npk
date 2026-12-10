@@ -252,33 +252,62 @@ aws --region $USERDATAREGION s3 cp /potfiles/benchmark-results.txt s3://$USERDAT
 log_perf "Mask Benchmark" "DONE"
 
 # ---------------------------------------------------------------------------
-# 2) Wordlist benchmark. Inputs live on the ROOT volume (/root/...) and come
-#    ONLY from the project's own bucket (components-v3/): hashstash.7z,
-#    rockyou.txt, OneRuleToRuleThemAll.rule. npk-maskprocessor.rule is generated
-#    on-box. If any bucket object is missing, the wordlist portion is skipped
-#    (mask-only); no public-internet sources are used.
+# 2) Wordlist benchmark. Inputs come ONLY from the project's own buckets:
+#    - wordlist: wordlist/rockyou.7z   (dictionary bucket; .7z, extracted on-box)
+#    - rules:    rules/OneRuleToRuleThemAll.7z  (dictionary bucket; .7z)
+#    These are the SAME dictionary/rule objects a campaign uses (campaign layout:
+#    wordlist/ + rules/), NOT flat components-v3 files. npk-maskprocessor.rule is
+#    generated on-box. The target hashes (hashstash/<mode>) are GENERATED on-box
+#    from `hashcat --example-hashes` — a benchmark has no user-supplied hashes, so
+#    there is no external hashstash artifact. If a wordlist/rule object is missing,
+#    the whole wordlist portion is skipped (mask-only); no public-internet sources.
 # ---------------------------------------------------------------------------
 log_perf "Wordlist Benchmark Inputs" "START"
 cd /root
-mkdir -p /root/npk-wordlist /root/npk-rules
+mkdir -p /root/npk-wordlist /root/npk-rules /root/hashstash
 WORDLIST_OK=1
 
-if aws --region $BUCKETREGION s3 cp s3://$BUCKET/components-v3/hashstash.7z . ; then
-	7z x hashstash.7z > /dev/null || WORDLIST_OK=0
-	rm -f hashstash.7z
+# rockyou wordlist (wordlist/rockyou.7z -> npk-wordlist/rockyou.txt)
+if aws --region $BUCKETREGION s3 cp s3://$BUCKET/wordlist/rockyou.7z /root/rockyou.7z ; then
+	7z e -y -o/root/npk-wordlist /root/rockyou.7z > /dev/null || WORDLIST_OK=0
+	# The archive member may not be literally rockyou.txt; normalize to a known name.
+	[ -f /root/npk-wordlist/rockyou.txt ] || { f=$(ls -S /root/npk-wordlist/ 2>/dev/null | head -1); [ -n "$f" ] && mv "/root/npk-wordlist/$f" /root/npk-wordlist/rockyou.txt; }
+	rm -f /root/rockyou.7z
 else
-	echo "[!] components-v3/hashstash.7z not available"
+	echo "[!] wordlist/rockyou.7z not available"
 	WORDLIST_OK=0
 fi
 
-aws --region $BUCKETREGION s3 cp s3://$BUCKET/components-v3/rockyou.txt /root/npk-wordlist/rockyou.txt \
-	|| { echo "[!] components-v3/rockyou.txt not available"; WORDLIST_OK=0; }
-aws --region $BUCKETREGION s3 cp s3://$BUCKET/components-v3/OneRuleToRuleThemAll.rule /root/npk-rules/OneRuleToRuleThemAll.rule \
-	|| { echo "[!] components-v3/OneRuleToRuleThemAll.rule not available"; WORDLIST_OK=0; }
+# OneRuleToRuleThemAll rules (rules/OneRuleToRuleThemAll.7z -> npk-rules/OneRuleToRuleThemAll.rule)
+if aws --region $BUCKETREGION s3 cp s3://$BUCKET/rules/OneRuleToRuleThemAll.7z /root/onerule.7z ; then
+	7z e -y -o/root/npk-rules /root/onerule.7z > /dev/null || WORDLIST_OK=0
+	[ -f /root/npk-rules/OneRuleToRuleThemAll.rule ] || { f=$(ls -S /root/npk-rules/*.rule 2>/dev/null | head -1); [ -n "$f" ] && mv "$f" /root/npk-rules/OneRuleToRuleThemAll.rule; }
+	rm -f /root/onerule.7z
+else
+	echo "[!] rules/OneRuleToRuleThemAll.7z not available"
+	WORDLIST_OK=0
+fi
 
 # Representative mask rule (append two digits), generated the same way userdata.tpl does
 /root/maskprocessor/mp64.bin -o /root/npk-rules/npk-maskprocessor.rule '$?d $?d' || WORDLIST_OK=0
 echo : >> /root/npk-rules/npk-maskprocessor.rule
+
+# Generate the target hashstash on-box: one example hash per candidate wordlist mode
+# via `hashcat --example-hashes`. A benchmark has no user hashes to crack, so we crack
+# hashcat's own canonical example hash for each mode. Modes with no example hash (or
+# salted/odd formats that --example-hashes cannot emit as a single line) simply get no
+# hashstash/<m> file and are skipped by the sweep's existence guard below. This is
+# on-box GENERATION, not an external data input.
+HASHSTASH_MODES="{{WORDLIST_MODES}}"
+[ -n "$HASHSTASH_MODES" ] || HASHSTASH_MODES="{{MODES}}"
+for m in $HASHSTASH_MODES; do
+	# --example-hashes for a single mode prints an "Example.Hash.....: <hash>" line.
+	eh=$(./hashcat/hashcat.bin -m "$m" --example-hashes 2>/dev/null | grep -m1 -E '^Example\.Hash[^:]*:' | sed -E 's/^Example\.Hash[^:]*: +//') || true
+	if [ -n "$eh" ]; then
+		printf '%s\n' "$eh" > "/root/hashstash/$m"
+	fi
+	[ -s "/root/hashstash/$m" ] || rm -f "/root/hashstash/$m"
+done
 log_perf "Wordlist Benchmark Inputs" "DONE"
 
 if [[ $WORDLIST_OK -eq 1 ]]; then

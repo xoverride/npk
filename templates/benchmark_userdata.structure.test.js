@@ -47,6 +47,32 @@ test('shutdown trap reports initiatedShutdown false before exit', () => {
   assert.match(trap, /write_run_status\s+false/, 'trap must call write_run_status false');
 });
 
+test('wordlist inputs fetched from real bucket prefixes (wordlist/ + rules/), not components-v3', () => {
+  // rockyou + OneRule live under wordlist/ and rules/ as .7z (the campaign dictionary layout),
+  // NOT as flat components-v3/{rockyou.txt,OneRuleToRuleThemAll.rule}.
+  assert.match(TPL, /wordlist\/rockyou\.7z/, 'must fetch wordlist/rockyou.7z');
+  assert.match(TPL, /rules\/OneRuleToRuleThemAll\.7z/, 'must fetch rules/OneRuleToRuleThemAll.7z');
+  assert.doesNotMatch(TPL, /components-v3\/rockyou\.txt/, 'must NOT fetch components-v3/rockyou.txt');
+  assert.doesNotMatch(TPL, /components-v3\/OneRuleToRuleThemAll\.rule/, 'must NOT fetch components-v3/OneRuleToRuleThemAll.rule');
+  assert.doesNotMatch(TPL, /components-v3\/hashstash\.7z/, 'hashstash is generated on-box, not fetched');
+});
+
+test('hashstash is generated on-box via hashcat --example-hashes', () => {
+  assert.match(TPL, /--example-hashes/, 'hashstash must be generated from hashcat --example-hashes');
+  assert.match(TPL, /hashstash/, 'generation must populate the hashstash dir the sweep reads');
+});
+
+test('wordlist provisioning happens before the resume pull of the wordlist results', () => {
+  // The fetch/extract/generate must run BEFORE the resume cp of
+  // $S3PFX/wordlist-benchmark-results.txt so the sweep has its inputs ready.
+  const exampleAt = TPL.indexOf('--example-hashes');
+  // The resume pull copies the S3 wordlist results back down to /potfiles/.
+  const resumeAt = TPL.indexOf('/potfiles/wordlist-benchmark-results.txt 2>/dev/null');
+  assert.ok(exampleAt >= 0, 'hashstash generation not found');
+  assert.ok(resumeAt >= 0, 'wordlist resume pull not found');
+  assert.ok(exampleAt < resumeAt, 'hashstash generation must precede the wordlist resume pull');
+});
+
 test('mask-only (wordlist skipped) self-reports needs-investigation', () => {
   // The verdict must flip to needs-investigation when WORDLIST_OK is 0.
   assert.match(TPL, /needs-investigation/, 'expected a needs-investigation verdict');

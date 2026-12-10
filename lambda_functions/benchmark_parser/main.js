@@ -139,13 +139,17 @@ async function processRecord(record, deps) {
       return;
     }
 
-    await store.putSpeeds(instanceType, {
+    // Immutable, dated version + never-regress current pointer: a mask-only run is
+    // recorded but cannot clobber a prior full record's wordlist data. Provenance ties
+    // the version back to the run that produced it. (instanceId is not in the S3 event;
+    // the run-status marker carries it separately.)
+    await store.putSpeedsVersion(instanceType, {
       mask,
       wordlist,
       benchmarkedAt: now(),
       hashcatVersion: result.hashcatVersion || null,
-    });
-    console.log(`benchmark_parser: wrote speeds for ${instanceType}`);
+    }, { runId: run && run.runId });
+    console.log(`benchmark_parser: wrote speeds version for ${instanceType}`);
 
     if (run && Array.isArray(run.types)) {
       const have = await Promise.all(run.types.map((t) => store.getSpeeds(t)));

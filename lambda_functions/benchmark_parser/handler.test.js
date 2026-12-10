@@ -30,9 +30,11 @@ function fakeS3(files) {
 }
 
 function fakeStore({ active = { runId: 'r1', types: ['g5.xlarge'] } } = {}) {
-  const s = { speeds: [], statuses: [] };
+  const s = { speeds: [], statuses: [], provenance: [] };
   s.getCatalog = async () => catalog;
   s.putSpeeds = async (t, v) => { s.speeds.push([t, v]); };
+  // The parser writes via putSpeedsVersion; capture speeds + provenance.
+  s.putSpeedsVersion = async (t, v, prov) => { s.speeds.push([t, v]); s.provenance.push([t, prov]); };
   s.getSpeeds = async (t) => (s.speeds.find((x) => x[0] === t) || [])[1] || null;
   s.getActiveRun = async () => active;
   s.putRunStatus = async (id, rec) => { s.statuses.push([id, rec]); };
@@ -55,6 +57,15 @@ test('good g5 result writes per-GPU mask+wordlist speeds and version', async () 
   assert.equal(v.benchmarkedAt, 1234);
   assert.match(v.hashcatVersion, /^\d+\.\d+\.\d+$/);
   assert.equal(store.statuses.at(-1)[1].state, 'results-in');
+});
+
+test('result parse writes a versioned speeds record with run provenance', async () => {
+  const store = fakeStore();
+  await handler(event(), { s3: fakeS3(FILES), store, staticReference: () => null, now: () => 1234 });
+  assert.equal(store.provenance.length, 1);
+  const [type, prov] = store.provenance[0];
+  assert.equal(type, 'g5.xlarge');
+  assert.equal(prov.runId, 'r1'); // from the active run record
 });
 
 test('zero/garbage result writes nothing and marks run failed', async () => {
