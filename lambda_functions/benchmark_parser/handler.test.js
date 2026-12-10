@@ -169,6 +169,18 @@ test('status marker is recognized, folds onto run record, does not touch speeds'
   assert.equal(rec.finishedAt, 42);
 });
 
+test('status marker preserves a pre-existing run state (results-in survives the fold)', async () => {
+  // If the result parse already advanced the run to results-in, a later marker fold must
+  // keep that state, not clobber it to undefined.
+  const store = fakeStore({ active: { runId: 'r1', types: ['g5.xlarge'], state: 'results-in' } });
+  const marker = JSON.stringify({ instanceType: 'g5.xlarge', initiatedShutdown: true, outcome: 'ok', reason: 'done', finishedAt: 7 });
+  const s3 = fakeS3({ 'benchmarks/g5.xlarge/run-status.json': marker });
+  await handler(event('benchmarks/g5.xlarge/run-status.json'), { s3, store, staticReference: () => null });
+  const rec = store.statuses.at(-1)[1];
+  assert.equal(rec.state, 'results-in'); // preserved
+  assert.equal(rec.outcome, 'ok');       // and marker fields folded on
+});
+
 test('status marker with no active run is a no-op (no status write, no throw)', async () => {
   const store = fakeStore({ active: null });
   const marker = JSON.stringify({ instanceType: 'g5.xlarge', initiatedShutdown: false, outcome: 'needs-investigation', reason: 'x', finishedAt: 1 });

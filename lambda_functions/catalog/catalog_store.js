@@ -79,15 +79,14 @@ function createStore(getClient) {
     // getSpeeds/listSpeeds/mergeSpeeds keep reading it as a plain speeds object.
     // provenance is folded onto the version item (e.g. { runId, region }).
     async putSpeedsVersion(instanceType, speeds, provenance = {}) {
-      const versionId = `${Math.floor(Date.now() / 1000)}-${require('crypto').randomBytes(3).toString('hex')}`;
+      const nowSec = Math.floor(Date.now() / 1000); // one clock read: versionId + updatedAt agree
+      const versionId = `${nowSec}-${require('crypto').randomBytes(3).toString('hex')}`;
       const version = Object.assign({}, speeds, provenance, { versionId });
       await putValue(getClient, `${SPEEDVER_PREFIX}${instanceType}:${versionId}`, version);
 
       const current = await getValue(getClient, SPEEDS_PREFIX + instanceType);
       if (isAtLeastAsComplete(speeds, current)) {
-        const pointer = Object.assign({}, speeds, {
-          versionId, current: versionId, updatedAt: Math.floor(Date.now() / 1000),
-        });
+        const pointer = Object.assign({}, speeds, { versionId, current: versionId, updatedAt: nowSec });
         await putValue(getClient, SPEEDS_PREFIX + instanceType, pointer);
         return pointer;
       }

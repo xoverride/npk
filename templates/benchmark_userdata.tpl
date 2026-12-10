@@ -262,8 +262,9 @@ log_perf "Mask Benchmark" "DONE"
 #    These are the SAME dictionary/rule objects a campaign uses (campaign layout:
 #    wordlist/ + rules/), NOT flat components-v3 files. npk-maskprocessor.rule is
 #    generated on-box. The target hashes (hashstash/<mode>) are GENERATED on-box
-#    from `hashcat --example-hashes` — a benchmark has no user-supplied hashes, so
-#    there is no external hashstash artifact. If a wordlist/rule object is missing,
+#    from hashcat's machine-readable `--hash-info --machine-readable` JSON — a
+#    benchmark has no user-supplied hashes, so there is no external hashstash artifact.
+#    If a wordlist/rule object is missing,
 #    the whole wordlist portion is skipped (mask-only); no public-internet sources.
 # ---------------------------------------------------------------------------
 log_perf "Wordlist Benchmark Inputs" "START"
@@ -275,7 +276,7 @@ WORDLIST_OK=1
 if aws --region $BUCKETREGION s3 cp s3://$BUCKET/wordlist/rockyou.7z /root/rockyou.7z ; then
 	7z e -y -o/root/npk-wordlist /root/rockyou.7z > /dev/null || WORDLIST_OK=0
 	# The archive member may not be literally rockyou.txt; normalize to a known name.
-	[ -f /root/npk-wordlist/rockyou.txt ] || { f=$(ls -S /root/npk-wordlist/ 2>/dev/null | head -1); [ -n "$f" ] && mv "/root/npk-wordlist/$f" /root/npk-wordlist/rockyou.txt; }
+	[ -f /root/npk-wordlist/rockyou.txt ] || { f=$(ls -S /root/npk-wordlist/ 2>/dev/null | head -1 || true); [ -n "$f" ] && mv "/root/npk-wordlist/$f" /root/npk-wordlist/rockyou.txt; }
 	rm -f /root/rockyou.7z
 else
 	echo "[!] wordlist/rockyou.7z not available"
@@ -285,7 +286,7 @@ fi
 # OneRuleToRuleThemAll rules (rules/OneRuleToRuleThemAll.7z -> npk-rules/OneRuleToRuleThemAll.rule)
 if aws --region $BUCKETREGION s3 cp s3://$BUCKET/rules/OneRuleToRuleThemAll.7z /root/onerule.7z ; then
 	7z e -y -o/root/npk-rules /root/onerule.7z > /dev/null || WORDLIST_OK=0
-	[ -f /root/npk-rules/OneRuleToRuleThemAll.rule ] || { f=$(ls -S /root/npk-rules/*.rule 2>/dev/null | head -1); [ -n "$f" ] && mv "$f" /root/npk-rules/OneRuleToRuleThemAll.rule; }
+	[ -f /root/npk-rules/OneRuleToRuleThemAll.rule ] || { f=$(ls -S /root/npk-rules/*.rule 2>/dev/null | head -1 || true); [ -n "$f" ] && mv "$f" /root/npk-rules/OneRuleToRuleThemAll.rule; }
 	rm -f /root/onerule.7z
 else
 	echo "[!] rules/OneRuleToRuleThemAll.7z not available"
@@ -296,20 +297,22 @@ fi
 /root/maskprocessor/mp64.bin -o /root/npk-rules/npk-maskprocessor.rule '$?d $?d' || WORDLIST_OK=0
 echo : >> /root/npk-rules/npk-maskprocessor.rule
 
-# Generate the target hashstash on-box: one example hash per candidate wordlist mode
-# via `hashcat --example-hashes`. A benchmark has no user hashes to crack, so we crack
-# hashcat's own canonical example hash for each mode. Modes with no example hash (or
-# salted/odd formats that --example-hashes cannot emit as a single line) simply get no
-# hashstash/<m> file and are skipped by the sweep's existence guard below. This is
+# Generate the target hashstash on-box: one example hash per candidate wordlist mode.
+# A benchmark has no user hashes to crack, so we crack hashcat's OWN canonical example hash
+# for each mode. We read it from hashcat's machine-readable JSON (`--hash-info
+# --machine-readable`, keyed { "<mode>": { ..., "example_hash": "..." } }) and pull the named
+# `.example_hash` field with jq. This is a maintained hashcat interface, so it survives
+# version bumps — unlike scraping the human-formatted console text, whose layout (indent,
+# dot-padding, the sibling Example.Hash.Format line) changes silently between releases and
+# would leave every hashstash empty. jq is installed above. Modes with no example hash just
+# get no hashstash/<m> file and are skipped by the sweep's existence guard below. This is
 # on-box GENERATION, not an external data input.
 HASHSTASH_MODES="{{WORDLIST_MODES}}"
 [ -n "$HASHSTASH_MODES" ] || HASHSTASH_MODES="{{MODES}}"
 for m in $HASHSTASH_MODES; do
-	# hashcat --example-hashes prints BOTH "Example.Hash.Format.....: <fmt>" (a descriptor:
-	# HEX/PLAIN) and "Example.Hash........: <hash>" (the actual hash). Anchor on the dotted
-	# hash line (2+ dots directly after "Hash", which the ".Format" line never has) and
-	# explicitly skip ".Format", so we never capture the format word as a bogus hash.
-	eh=$(./hashcat/hashcat.bin -m "$m" --example-hashes 2>/dev/null | grep -v -E '^Example\.Hash\.Format' | grep -m1 -E '^Example\.Hash\.{2,}:' | sed -E 's/^Example\.Hash\.+: +//') || true
+	eh=$(./hashcat/hashcat.bin -m "$m" --hash-info --machine-readable 2>/dev/null \
+		| grep -m1 -E '^\{' \
+		| jq -r --arg m "$m" '.[$m].example_hash // empty' 2>/dev/null) || true
 	if [ -n "$eh" ]; then
 		printf '%s\n' "$eh" > "/root/hashstash/$m"
 	fi

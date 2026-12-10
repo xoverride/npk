@@ -72,38 +72,40 @@ test('wordlist inputs fetched from real bucket prefixes (wordlist/ + rules/), no
   assert.doesNotMatch(TPL, /components-v3\/hashstash\.7z/, 'hashstash is generated on-box, not fetched');
 });
 
-test('hashstash is generated on-box via hashcat --example-hashes', () => {
-  assert.match(TPL, /--example-hashes/, 'hashstash must be generated from hashcat --example-hashes');
+test('hashstash is generated on-box from hashcat machine-readable JSON (--hash-info)', () => {
+  // Robust-by-construction: parse hashcat's OWN machine-readable JSON (a maintained interface)
+  // keyed on the named field .example_hash, instead of scraping human-formatted console text
+  // that silently changes across versions. jq is installed earlier in the template.
+  assert.match(TPL, /--hash-info --machine-readable|--machine-readable --hash-info/,
+    'hashstash must be generated from hashcat --hash-info --machine-readable JSON');
+  assert.match(TPL, /example_hash/, 'must read the named .example_hash field from the JSON');
+  assert.match(TPL, /\bjq\b/, 'must parse the JSON with jq, not a text regex');
   assert.match(TPL, /hashstash/, 'generation must populate the hashstash dir the sweep reads');
+  // And must NOT fall back to the brittle console-text scrape.
+  assert.doesNotMatch(TPL, /grep -m1 -E '\^\[\[:space:\]\]\*Example/,
+    'must not scrape the human-formatted Example.Hash console text');
 });
 
-test('example-hash extraction anchors on the dotted hash line, not the .Format descriptor', () => {
-  // hashcat prints both "Example.Hash.Format.....: plain" and "Example.Hash........: <hash>".
-  // A regex like ^Example\.Hash[^:]*: grabs whichever comes first, which can be the .Format
-  // descriptor word for salted modes -> a garbage "hash". Anchor on the dotted-padding hash
-  // line so the actual hash is extracted and .Format is excluded.
-  // Anchor on the actual extraction command line (the one that pipes to grep + sed),
-  // not the first textual mention of --example-hashes (which is in a comment).
-  const cmdAt = TPL.indexOf("hashcat.bin -m \"$m\" --example-hashes");
-  assert.ok(cmdAt >= 0, 'could not find the --example-hashes extraction command');
-  const region = TPL.slice(cmdAt, cmdAt + 200);
-  assert.doesNotMatch(region, /\^Example\\\.Hash\[\^:\]\*:/,
-    'must NOT use the loose ^Example\\.Hash[^:]*: pattern (matches the .Format line)');
-  assert.match(region, /Example\\\.Hash\\\.\{2,\}:/,
-    'must anchor on the dotted-padding hash line (Example.Hash..:)');
-  assert.match(region, /grep -v -E '\^Example\\\.Hash\\\.Format/,
-    'must explicitly exclude the .Format descriptor line');
+test('hashstash extraction keys the JSON object by the mode number', () => {
+  // The JSON is { "<mode>": { ..., "example_hash": "..." } }; selecting the mode KEY
+  // (not an array index) is what makes it stable and correct.
+  // Anchor on the actual jq command (the pipeline), not the first textual mention in a comment.
+  const cmdAt = TPL.indexOf('jq -r --arg m');
+  assert.ok(cmdAt >= 0, 'could not find the jq extraction command');
+  const region = TPL.slice(cmdAt, cmdAt + 80);
+  assert.match(region, /\.\[\$m\]\.example_hash/,
+    'jq must select the mode-keyed object (.[$m].example_hash)');
 });
 
 test('wordlist provisioning happens before the resume pull of the wordlist results', () => {
   // The fetch/extract/generate must run BEFORE the resume cp of
   // $S3PFX/wordlist-benchmark-results.txt so the sweep has its inputs ready.
-  const exampleAt = TPL.indexOf('--example-hashes');
+  const genAt = TPL.indexOf('jq -r --arg m');
   // The resume pull copies the S3 wordlist results back down to /potfiles/.
   const resumeAt = TPL.indexOf('/potfiles/wordlist-benchmark-results.txt 2>/dev/null');
-  assert.ok(exampleAt >= 0, 'hashstash generation not found');
+  assert.ok(genAt >= 0, 'hashstash generation (jq) not found');
   assert.ok(resumeAt >= 0, 'wordlist resume pull not found');
-  assert.ok(exampleAt < resumeAt, 'hashstash generation must precede the wordlist resume pull');
+  assert.ok(genAt < resumeAt, 'hashstash generation must precede the wordlist resume pull');
 });
 
 test('mask-only (wordlist skipped) self-reports needs-investigation', () => {
