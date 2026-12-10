@@ -41,7 +41,7 @@ async function putValue(getClient, pk, obj) {
 }
 
 function createStore(getClient) {
-  return {
+  const api = {
     async getCatalog() {
       const res = await getClient().getItem({
         TableName: process.env.catalogTable,
@@ -162,14 +162,34 @@ function createStore(getClient) {
       await putValue(getClient, ACTIVE_PK, { runId: runId || null });
     },
 
-    async getActiveRun() {
+    // Optional reconcile(fleetIds) -> { allTerminal, fleets } | null lets a caller check
+    // live spot-fleet state. If every tracked fleet is terminal, the run is marked 'stale'
+    // (clearing the active pointer via putRunStatus' terminal branch) and null is returned,
+    // so a run whose fleets died without a self-report no longer blocks future launches.
+    // Otherwise the run is returned with the per-fleet `fleets` detail folded on. Best-effort:
+    // a null result (reconcile's own fail-open) or a run with no fleetIds leaves today's
+    // behavior intact (TTL backstop still applies upstream).
+    async getActiveRun(reconcile) {
       const ptr = await getValue(getClient, ACTIVE_PK);
       if (!ptr || !ptr.runId) return null;
       const record = await getValue(getClient, RUN_PREFIX + ptr.runId);
       if (!record || TERMINAL_STATES.has(record.state)) return null;
+      if (typeof reconcile === 'function' && Array.isArray(record.fleetIds) && record.fleetIds.length) {
+        const result = await reconcile(record.fleetIds);
+        if (result && result.allTerminal === true) {
+          await api.putRunStatus(record.runId, Object.assign({}, record, {
+            state: 'stale',
+            reason: 'all spot fleets terminal (cancelled/terminated) without self-report',
+            endedAt: Math.floor(Date.now() / 1000),
+          }));
+          return null;
+        }
+        if (result && result.fleets) return Object.assign({}, record, { fleets: result.fleets });
+      }
       return record;
     },
   };
+  return api;
 }
 
 let db;

@@ -227,3 +227,64 @@ test('terminal write for a non-active run does not clear another run pointer', a
   await store.putRunStatus('r1', { state: 'failed' });
   assert.deepEqual(JSON.parse(d.items['benchrun:active'].value.S), { runId: 'r2' });
 });
+
+const FLEET_IDS = [{ type: 'g5.xlarge', region: 'us-east-1', fleetId: 'sfr-1' }];
+
+test('getActiveRun with no reconciler returns the active record unchanged (no fleets)', async () => {
+  process.env.catalogTable = 'tbl';
+  const d = fakeDynamoMulti();
+  const store = createStore(() => d);
+  const rec = { runId: 'r1', state: 'launched', fleetIds: FLEET_IDS };
+  await store.putRunStatus('r1', rec);
+  const got = await store.getActiveRun();
+  assert.deepEqual(got, rec);
+  assert.equal(got.fleets, undefined);
+});
+
+test('getActiveRun marks run stale and returns null when reconcile reports allTerminal', async () => {
+  process.env.catalogTable = 'tbl';
+  const d = fakeDynamoMulti();
+  const store = createStore(() => d);
+  await store.putRunStatus('r1', { runId: 'r1', state: 'launched', fleetIds: FLEET_IDS });
+  const reconcile = async () => ({ allTerminal: true, fleets: [{ fleetId: 'sfr-1', state: 'cancelled' }] });
+  assert.equal(await store.getActiveRun(reconcile), null);
+  assert.deepEqual(JSON.parse(d.items['benchrun:active'].value.S), { runId: null });
+  const stored = JSON.parse(d.items['benchrun:r1'].value.S);
+  assert.equal(stored.state, 'stale');
+  assert.ok(stored.reason, 'stale record should carry a reason');
+});
+
+test('getActiveRun folds fleets on and keeps the run when not all terminal', async () => {
+  process.env.catalogTable = 'tbl';
+  const d = fakeDynamoMulti();
+  const store = createStore(() => d);
+  await store.putRunStatus('r1', { runId: 'r1', state: 'launched', fleetIds: FLEET_IDS });
+  const fleets = [{ type: 'g5.xlarge', region: 'us-east-1', fleetId: 'sfr-1', state: 'active', activityStatus: 'fulfilled' }];
+  const reconcile = async () => ({ allTerminal: false, fleets });
+  const got = await store.getActiveRun(reconcile);
+  assert.equal(got.state, 'launched');
+  assert.deepEqual(got.fleets, fleets);
+  assert.deepEqual(JSON.parse(d.items['benchrun:active'].value.S), { runId: 'r1' });
+});
+
+test('getActiveRun fails open when reconcile returns null', async () => {
+  process.env.catalogTable = 'tbl';
+  const d = fakeDynamoMulti();
+  const store = createStore(() => d);
+  const rec = { runId: 'r1', state: 'launched', fleetIds: FLEET_IDS };
+  await store.putRunStatus('r1', rec);
+  const got = await store.getActiveRun(async () => null);
+  assert.deepEqual(got, rec);
+  assert.equal(got.fleets, undefined);
+  assert.deepEqual(JSON.parse(d.items['benchrun:active'].value.S), { runId: 'r1' });
+});
+
+test('getActiveRun does not call reconcile when the record has no fleetIds', async () => {
+  process.env.catalogTable = 'tbl';
+  const d = fakeDynamoMulti();
+  const store = createStore(() => d);
+  const rec = { runId: 'r1', state: 'launched' };
+  await store.putRunStatus('r1', rec);
+  const reconcile = async () => { throw new Error('reconcile should not be called'); };
+  assert.deepEqual(await store.getActiveRun(reconcile), rec);
+});
