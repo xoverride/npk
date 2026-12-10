@@ -2,7 +2,12 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const zlib = require('zlib');
 const { handler, statusHandler, admit, decodeSettingValue, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES } = require('./main');
+
+// UserData ships gzip-then-base64 (EC2 16KB limit; cloud-init decompresses on boot).
+// Decode it the inverse way to read the rendered script back out in assertions.
+const decodeUserData = (ud) => zlib.gunzipSync(Buffer.from(ud, 'base64')).toString('utf8');
 
 test('decodeSettingValue: numeric list {L:[{N}]} decodes to comma string, and drives {{MODES}}', async () => {
   const raw = decodeSettingValue({ L: [{ N: '1000' }, { N: '5600' }] });
@@ -80,7 +85,7 @@ test('valid 2-type request launches 2 fleets and writes launched status', async 
   assert.equal(cfg.LaunchSpecifications.length, 2);
   assert.equal(cfg.LaunchSpecifications[0].ImageId, 'ami-new');
   assert.equal(cfg.LaunchSpecifications[0].InstanceType, 'g5.xlarge');
-  const ud = Buffer.from(cfg.LaunchSpecifications[0].UserData, 'base64').toString();
+  const ud = decodeUserData(cfg.LaunchSpecifications[0].UserData);
   assert.equal(ud, 'type=g5.xlarge prefix=benchmarks/g5.xlarge/ region=us-east-1 bucket=ud');
   const tags = cfg.LaunchSpecifications[0].TagSpecifications[0].Tags;
   assert.ok(tags.find((t) => t.Key === 'ManifestPath' && t.Value === 'benchmarks/g5.xlarge'));
@@ -454,7 +459,7 @@ async function launchUserdata(readSetting) {
   const m = makeDeps({ readUserdata: () => MODES_TPL, readSetting });
   const res = await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
   assert.equal(res.statusCode, 200);
-  return Buffer.from(m.fleets[0].SpotFleetRequestConfig.LaunchSpecifications[0].UserData, 'base64').toString();
+  return decodeUserData(m.fleets[0].SpotFleetRequestConfig.LaunchSpecifications[0].UserData);
 }
 const DEFAULT_JOINED = DEFAULT_BENCHMARK_MODES.join(' ');
 

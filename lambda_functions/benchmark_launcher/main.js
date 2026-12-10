@@ -13,6 +13,7 @@
 // marks the run 'failed'.
 
 const fs = require('fs');
+const zlib = require('zlib');
 const { DEFAULT_BENCHMARK_MODES, parseModeList } = require('./benchmark_config');
 
 // Tunable: the WORDLIST sweep is the long pole. Env benchmarkMaxRunSeconds overrides.
@@ -163,6 +164,15 @@ function renderUserdata(template, { type, region, bucket, modes, wordlistModes }
     .split('{{S3_PREFIX}}').join(`${LOG_PREFIX}${type}/`)
     .split('{{REGION}}').join(region)
     .split('{{BUCKET}}').join(bucket);
+}
+
+// Encode the rendered userdata the way EC2's 16384-byte limit is measured: gzip, then
+// base64. EC2 counts the transmitted (base64) bytes; cloud-init on the Amazon Linux AMI
+// auto-decompresses gzip-compressed user-data on boot, so gzipping keeps a large script
+// well under the limit with no on-box shim. This is the single encoder both buildSpecs
+// and the size-guard test use, so the guard measures exactly what ships.
+function encodeUserData(script) {
+  return zlib.gzipSync(Buffer.from(script, 'utf8')).toString('base64');
 }
 
 // variables.subnets: per-AZ map { az: subnetId }, or keyed by region first.
@@ -419,11 +429,11 @@ async function statusHandler(event, deps = {}) {
   return respond(d.env, event, 200, run);
 }
 
-module.exports = { decodeSettingValue, handler, statusHandler, admit, normalizeTypes, spotPriceFor, DEFAULT_MAX_RUN_SECONDS, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES };
+module.exports = { decodeSettingValue, handler, statusHandler, admit, normalizeTypes, spotPriceFor, renderUserdata, encodeUserData, DEFAULT_MAX_RUN_SECONDS, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES };
 
 // One LaunchSpecification per AZ subnet for this instance type.
 function buildSpecs({ type, imageId, template, subnets, env, region, maxCost, modes, wordlistModes }) {
-  const userData = Buffer.from(renderUserdata(template, { type, region, bucket: env.userdata_bucket, modes, wordlistModes })).toString('base64');
+  const userData = encodeUserData(renderUserdata(template, { type, region, bucket: env.userdata_bucket, modes, wordlistModes }));
   const specTemplate = {
     ImageId: imageId,
     KeyName: 'npk-key',
