@@ -140,6 +140,33 @@ test('failure isolation: a garbage result for one type leaves other types speeds
   assert.equal(store.statuses.at(-1)[1].state, 'failed');
 });
 
+test('status marker is recognized, folds onto run record, does not touch speeds', async () => {
+  const store = fakeStore();
+  const marker = JSON.stringify({
+    instanceType: 'g5.xlarge', instanceId: 'i-abc', initiatedShutdown: true,
+    outcome: 'needs-investigation', reason: 'mask-only', finishedAt: 42,
+  });
+  const s3 = fakeS3({ 'benchmarks/g5.xlarge/run-status.json': marker });
+  await handler(event('benchmarks/g5.xlarge/run-status.json'), { s3, store, staticReference: () => null });
+  // No speeds written on the marker branch.
+  assert.equal(store.speeds.length, 0);
+  // The run record is augmented with the marker fields, state preserved (not set by marker).
+  const rec = store.statuses.at(-1)[1];
+  assert.equal(rec.initiatedShutdown, true);
+  assert.equal(rec.outcome, 'needs-investigation');
+  assert.equal(rec.reason, 'mask-only');
+  assert.equal(rec.finishedAt, 42);
+});
+
+test('status marker with no active run is a no-op (no status write, no throw)', async () => {
+  const store = fakeStore({ active: null });
+  const marker = JSON.stringify({ instanceType: 'g5.xlarge', initiatedShutdown: false, outcome: 'needs-investigation', reason: 'x', finishedAt: 1 });
+  const s3 = fakeS3({ 'benchmarks/g5.xlarge/run-status.json': marker });
+  await handler(event('benchmarks/g5.xlarge/run-status.json'), { s3, store, staticReference: () => null });
+  assert.equal(store.speeds.length, 0);
+  assert.equal(store.statuses.length, 0);
+});
+
 test('URL-encoded key is decoded to the instanceType', async () => {
   const store = fakeStore();
   await handler(event('benchmarks/g5%2Exlarge/benchmark-results.txt'), {

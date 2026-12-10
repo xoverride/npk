@@ -51,14 +51,18 @@ async function fetchText(s3, Bucket, Key) {
   }
 }
 
-// Returns { bucket, instanceType } for a result-file key, else null.
+// Returns { bucket, instanceType } for a result-file key, { bucket, instanceType,
+// statusMarker:true } for a run-status.json key, else null.
 function parseRecord(record) {
   const bucket = record && record.s3 && record.s3.bucket && record.s3.bucket.name;
   const rawKey = record && record.s3 && record.s3.object && record.s3.object.key;
   if (!bucket || !rawKey) return null;
   const key = decodeURIComponent(String(rawKey).replace(/\+/g, ' '));
   const m = /^benchmarks\/([^/]+)\/(benchmark-results\.txt|wordlist-benchmark-results\.txt)$/.exec(key);
-  return m ? { bucket, instanceType: m[1] } : null;
+  if (m) return { bucket, instanceType: m[1] };
+  const sm = /^benchmarks\/([^/]+)\/run-status\.json$/.exec(key);
+  if (sm) return { bucket, instanceType: sm[1], statusMarker: true };
+  return null;
 }
 
 async function advance(store, run, state, extra) {
@@ -88,6 +92,26 @@ async function processRecord(record, deps) {
     run = await store.getActiveRun();
   } catch (e) {
     console.error('benchmark_parser: getActiveRun failed', e && e.message);
+  }
+
+  // Status-marker branch: the instance self-reported its terminal outcome. Fold the
+  // marker fields onto the run record, preserving whatever state the result parse set.
+  // Never touch speeds here, and the result-file regex cannot reach this branch.
+  if (parsed.statusMarker) {
+    if (!run || !run.runId) {
+      console.log('benchmark_parser: run-status marker with no active run; ignored');
+      return;
+    }
+    const text = await fetchText(s3, bucket, `benchmarks/${instanceType}/run-status.json`);
+    if (text == null) return;
+    let marker;
+    try { marker = JSON.parse(text); } catch (e) {
+      console.error('benchmark_parser: run-status.json parse failed', e && e.message);
+      return;
+    }
+    const { initiatedShutdown, outcome, reason, finishedAt } = marker || {};
+    await advance(store, run, run.state, { initiatedShutdown, outcome, reason, finishedAt });
+    return;
   }
 
   try {
