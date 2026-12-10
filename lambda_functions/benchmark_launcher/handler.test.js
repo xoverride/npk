@@ -563,3 +563,33 @@ test('makeFleetReconciler: batches fleet IDs by region into one describe per reg
   assert.equal(ec2.calls.length, 1);
   assert.deepEqual(ec2.calls[0], ['sfr-1', 'sfr-2']);
 });
+
+// --- Task 3: fleetIds capture + reconciler wiring -------------------------------------
+
+test('launch captures fleetIds on the run record', async () => {
+  const m = makeDeps();
+  const res = await handler(ev({ types: ['g5.xlarge', 'g5.2xlarge'], region: 'us-east-1' }), m.deps);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(m.runs['run1'].fleetIds, [
+    { type: 'g5.xlarge', region: 'us-east-1', fleetId: 'sfr-1' },
+    { type: 'g5.2xlarge', region: 'us-east-1', fleetId: 'sfr-2' },
+  ]);
+});
+
+test('launch guard passes the reconciler to getActiveRun', async () => {
+  const m = makeDeps();
+  let passed = 'NOT_CALLED';
+  m.store.getActiveRun = async (r) => { passed = r; return null; };
+  await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
+  assert.equal(typeof passed, 'function', 'handler must pass the fleetReconciler fn to getActiveRun');
+});
+
+test('statusHandler passes the reconciler and returns what the store yields', async () => {
+  const m = makeDeps();
+  let passed = 'NOT_CALLED';
+  const enriched = { runId: 'run1', state: 'launched', fleets: [{ fleetId: 'sfr-1', state: 'active' }] };
+  m.store.getActiveRun = async (r) => { passed = r; return enriched; };
+  const res = await statusHandler({ headers: {} }, m.deps);
+  assert.equal(typeof passed, 'function', 'statusHandler must pass the fleetReconciler fn to getActiveRun');
+  assert.deepEqual(JSON.parse(res.body).fleets, enriched.fleets);
+});

@@ -55,13 +55,16 @@ function respond(env, event, statusCode, body) {
 
 function resolveDeps(deps) {
   const env = deps.env || JSON.parse(JSON.stringify(process.env));
+  const ec2Factory = deps.ec2Factory || ((region) => new (require('aws-sdk').EC2)({ region }));
   return {
     env,
     store: deps.store || require('./catalog_store'),
     refreshIfStale: deps.refreshIfStale || require('./catalog').refreshIfStale,
     validateInstanceAndRegion: deps.validateInstanceAndRegion || require('./validate').validateInstanceAndRegion,
     amiNameFor: deps.amiNameFor || require('./catalog_core').amiNameFor,
-    ec2Factory: deps.ec2Factory || ((region) => new (require('aws-sdk').EC2)({ region })),
+    ec2Factory,
+    // Fleet-state reconciler for getActiveRun: clears a stuck run whose fleets all died.
+    fleetReconciler: deps.fleetReconciler || makeFleetReconciler(ec2Factory),
     // Reads the rendered templates/benchmark_userdata.tpl (shipped as benchmark_userdata.sh).
     readUserdata: deps.readUserdata || (() => fs.readFileSync(__dirname + '/benchmark_userdata.sh', 'utf-8')),
     // (ec2, type) -> $/hr. The backend's OWN price; never taken from the client.
@@ -345,7 +348,7 @@ async function handler(event, deps = {}) {
   const MIN_RUN_SECONDS = Number(env.benchmarkMinRunSeconds) || DEFAULT_MIN_RUN_SECONDS;
   const BOOT_BUFFER_SECONDS = env.benchmarkBootBufferSeconds !== undefined
     ? Number(env.benchmarkBootBufferSeconds) : DEFAULT_BOOT_BUFFER_SECONDS;
-  const active = await d.store.getActiveRun();
+  const active = await d.store.getActiveRun(d.fleetReconciler);
   if (active) {
     if (active.startedAt && now - active.startedAt > maxRun) {
       await d.store.putRunStatus(active.runId, Object.assign({}, active, { state: 'stale' }));
@@ -419,10 +422,11 @@ async function handler(event, deps = {}) {
   // Write the run record before launching so concurrent requests hit the 409 guard
   // and results arriving early can find the run. Any throw below marks it 'failed'.
   await d.store.putRunStatus(runId, record);
+  const fleetIds = [];
   try {
-    for (const { type, ec2, launchSpecifications, bid, fleetSeconds } of plans) {
+    for (const { type, region: fleetRegion, ec2, launchSpecifications, bid, fleetSeconds } of plans) {
       try {
-        await ec2.requestSpotFleet({
+        const res = await ec2.requestSpotFleet({
           SpotFleetRequestConfig: {
             AllocationStrategy: 'lowestPrice',
             IamFleetRole: env.iamFleetRole,
@@ -437,11 +441,15 @@ async function handler(event, deps = {}) {
             ValidUntil: now + fleetSeconds,
           },
         }).promise();
+        fleetIds.push({ type, region: fleetRegion, fleetId: res && res.SpotFleetRequestId });
       } catch (e) {
         console.log(`requestSpotFleet failed for ${type}`, e);
         throw new Error(`Failed to launch ${type}.`);
       }
     }
+    // Persist the fleet IDs now that they're known, so getActiveRun can reconcile this run
+    // against live fleet state (a run whose fleets all die no longer blocks future launches).
+    await d.store.putRunStatus(runId, Object.assign({}, record, { fleetIds }));
   } catch (e) {
     try { await d.store.putRunStatus(runId, Object.assign({}, record, { state: 'failed', error: e.message })); }
     catch (e2) { console.log('failed to mark run failed', e2); }
@@ -460,7 +468,7 @@ async function handler(event, deps = {}) {
 
 async function statusHandler(event, deps = {}) {
   const d = resolveDeps(deps);
-  const run = await d.store.getActiveRun();
+  const run = await d.store.getActiveRun(d.fleetReconciler);
   if (!run) return respond(d.env, event, 200, { state: 'idle' });
   return respond(d.env, event, 200, run);
 }
