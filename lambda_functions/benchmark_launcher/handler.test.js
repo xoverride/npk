@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const zlib = require('zlib');
-const { handler, statusHandler, admit, decodeSettingValue, makeFleetReconciler, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES } = require('./main');
+const { handler, statusHandler, stopHandler, admit, decodeSettingValue, makeFleetReconciler, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES } = require('./main');
 
 // UserData ships gzip-then-base64 (EC2 16KB limit; cloud-init decompresses on boot).
 // Decode it the inverse way to read the rendered script back out in assertions.
@@ -43,12 +43,14 @@ function makeDeps(over = {}) {
     },
     getRunStatus: async (id) => runs[id] || null,
   };
+  const cancels = [];
   const ec2 = {
     describeImages: () => ({ promise: async () => ({ Images: [{ ImageId: 'ami-old', CreationDate: '2020-01-01' }, { ImageId: 'ami-new', CreationDate: '2024-01-01' }] }) }),
     requestSpotFleet: (p) => ({ promise: async () => { fleets.push(p); return { SpotFleetRequestId: 'sfr-' + fleets.length }; } }),
+    cancelSpotFleetRequests: (p) => ({ promise: async () => { cancels.push(p); return { SuccessfulFleetRequests: (p.SpotFleetRequestIds || []).map((id) => ({ SpotFleetRequestId: id })) }; } }),
   };
   return {
-    fleets, runs, store, ec2, setActive: (a) => { active = a; },
+    fleets, cancels, runs, store, ec2, setActive: (a) => { active = a; },
     deps: {
       store,
       refreshIfStale: async () => catalog,
@@ -604,4 +606,62 @@ test('statusHandler passes the reconciler and returns what the store yields', as
   const res = await statusHandler({ headers: {} }, m.deps);
   assert.equal(typeof passed, 'function', 'statusHandler must pass the fleetReconciler fn to getActiveRun');
   assert.deepEqual(JSON.parse(res.body).fleets, enriched.fleets);
+});
+
+// --- Task 2: stopHandler --------------------------------------------------------------
+
+test('stop cancels the active run fleets and marks it stopped', async () => {
+  const m = makeDeps();
+  m.setActive({ runId: 'run1', state: 'launched', fleetIds: [{ type: 'g5.xlarge', region: 'us-east-1', fleetId: 'sfr-1' }] });
+  const res = await stopHandler({ headers: {} }, m.deps);
+  const body = JSON.parse(res.body);
+  assert.equal(body.state, 'stopped');
+  assert.equal(body.stopped, true);
+  assert.deepEqual(body.cancelled, ['sfr-1']);
+  assert.deepEqual(body.failed, []);
+  assert.equal(m.runs['run1'].state, 'stopped');
+  assert.equal(m.cancels.length, 1);
+  assert.deepEqual(m.cancels[0], { SpotFleetRequestIds: ['sfr-1'], TerminateInstances: true });
+});
+
+test('partial cancel failure still marks stopped and reports failed', async () => {
+  const m = makeDeps();
+  // Two fleets in DIFFERENT regions so each gets its own cancel call; fail us-east-2.
+  m.deps.ec2Factory = (region) => ({
+    cancelSpotFleetRequests: (p) => ({ promise: async () => {
+      if (region === 'us-east-2') throw new Error('throttled');
+      m.cancels.push(p); return {};
+    } }),
+  });
+  m.setActive({ runId: 'run1', state: 'launched', fleetIds: [
+    { type: 'g5.xlarge', region: 'us-east-1', fleetId: 'sfr-1' },
+    { type: 'g4dn.xlarge', region: 'us-east-2', fleetId: 'sfr-2' },
+  ] });
+  const res = await stopHandler({ headers: {} }, m.deps);
+  const body = JSON.parse(res.body);
+  assert.equal(body.state, 'stopped');
+  assert.deepEqual(body.cancelled, ['sfr-1']);
+  assert.deepEqual(body.failed, ['sfr-2']);
+  assert.equal(m.runs['run1'].state, 'stopped', 'run must still be marked stopped despite a failed cancel');
+});
+
+test('stop with no active run returns idle no-op', async () => {
+  const m = makeDeps();
+  m.setActive(null);
+  const res = await stopHandler({ headers: {} }, m.deps);
+  const body = JSON.parse(res.body);
+  assert.equal(body.state, 'idle');
+  assert.equal(body.stopped, false);
+  assert.equal(m.cancels.length, 0);
+  assert.equal(m.runs['run1'], undefined, 'no run should be written');
+});
+
+test('stop with no fleetIds marks stopped without any cancel call (force clear)', async () => {
+  const m = makeDeps();
+  m.setActive({ runId: 'run1', state: 'launched' }); // legacy/stuck run, no fleetIds
+  const res = await stopHandler({ headers: {} }, m.deps);
+  const body = JSON.parse(res.body);
+  assert.equal(body.state, 'stopped');
+  assert.equal(m.cancels.length, 0, 'no fleetIds means nothing to cancel');
+  assert.equal(m.runs['run1'].state, 'stopped');
 });

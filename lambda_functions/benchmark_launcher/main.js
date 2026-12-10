@@ -476,7 +476,40 @@ async function statusHandler(event, deps = {}) {
   return respond(d.env, event, 200, run);
 }
 
-module.exports = { decodeSettingValue, handler, statusHandler, admit, normalizeTypes, spotPriceFor, renderUserdata, encodeUserData, makeFleetReconciler, DEFAULT_MAX_RUN_SECONDS, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES };
+// Admin-triggered stop: cancel the active run's spot fleets and mark it terminal ('stopped').
+// Fails toward terminal — even if a fleet cancel errors, the run is marked stopped and the
+// active pointer clears (never leave a stuck pointer); the response lists which fleets could
+// not be cancelled. A run with no fleetIds (legacy/stuck) is force-cleared (cancels nothing).
+// Only ever stops the CURRENTLY-ACTIVE run; a client-posted runId is not trusted to target.
+async function stopHandler(event, deps = {}) {
+  const d = resolveDeps(deps);
+  const run = await d.store.getActiveRun(d.fleetReconciler);
+  if (!run) return respond(d.env, event, 200, { state: 'idle', stopped: false });
+
+  const cancelled = [];
+  const failed = [];
+  const byRegion = {};
+  for (const f of (run.fleetIds || [])) (byRegion[f.region] = byRegion[f.region] || []).push(f.fleetId);
+  for (const region of Object.keys(byRegion)) {
+    const ids = byRegion[region];
+    try {
+      await d.ec2Factory(region).cancelSpotFleetRequests({ SpotFleetRequestIds: ids, TerminateInstances: true }).promise();
+      cancelled.push(...ids);
+    } catch (e) {
+      console.log(`cancelSpotFleetRequests failed for ${region}`, e);
+      failed.push(...ids);
+    }
+  }
+
+  await d.store.putRunStatus(run.runId, Object.assign({}, run, {
+    state: 'stopped',
+    reason: 'stopped by admin',
+    endedAt: Math.floor(Date.now() / 1000),
+  }));
+  return respond(d.env, event, 200, { state: 'stopped', runId: run.runId, stopped: true, cancelled, failed });
+}
+
+module.exports = { decodeSettingValue, handler, statusHandler, stopHandler, admit, normalizeTypes, spotPriceFor, renderUserdata, encodeUserData, makeFleetReconciler, DEFAULT_MAX_RUN_SECONDS, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES };
 
 // One LaunchSpecification per AZ subnet for this instance type.
 function buildSpecs({ type, imageId, template, subnets, env, region, maxCost, modes, wordlistModes }) {
