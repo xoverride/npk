@@ -67,12 +67,16 @@ cleanup_and_sync_logs() {
 # and is picked up by the parser's dedicated status-marker branch instead.
 write_run_status() {
     local initiated="$1" outcome="$2" reason="$3"
-    [ -n "$USERDATA" ] && [ -n "$S3PFX" ] || return 0
+    # Resolve the aws binary ourselves: the trap can fire on an early interruption BEFORE
+    # Crontab Setup assigns AWS_BIN, and that interrupted-early window is exactly the case
+    # this marker must report. Fall back to PATH / the standard install path.
+    local awsbin="$${AWS_BIN:-$(command -v aws 2>/dev/null || echo /usr/local/bin/aws)}"
+    [ -n "$USERDATA" ] && [ -n "$S3PFX" ] && [ -x "$awsbin" ] || return 0
     local finished
     finished=$(date +%s)
     printf '{"instanceType":"%s","instanceId":"%s","initiatedShutdown":%s,"outcome":"%s","reason":"%s","finishedAt":%s}\n' \
         "$INSTANCE_TYPE" "$INSTANCEID" "$initiated" "$outcome" "$reason" "$finished" \
-        | $AWS_BIN --region $USERDATAREGION s3 cp - "s3://$USERDATA/$S3PFX/run-status.json" || true
+        | $awsbin --region $USERDATAREGION s3 cp - "s3://$USERDATA/$S3PFX/run-status.json" || true
 }
 
 # Register trap handlers for SIGTERM (termination) and SIGINT (Ctrl+C)
@@ -301,8 +305,11 @@ echo : >> /root/npk-rules/npk-maskprocessor.rule
 HASHSTASH_MODES="{{WORDLIST_MODES}}"
 [ -n "$HASHSTASH_MODES" ] || HASHSTASH_MODES="{{MODES}}"
 for m in $HASHSTASH_MODES; do
-	# --example-hashes for a single mode prints an "Example.Hash.....: <hash>" line.
-	eh=$(./hashcat/hashcat.bin -m "$m" --example-hashes 2>/dev/null | grep -m1 -E '^Example\.Hash[^:]*:' | sed -E 's/^Example\.Hash[^:]*: +//') || true
+	# hashcat --example-hashes prints BOTH "Example.Hash.Format.....: <fmt>" (a descriptor:
+	# HEX/PLAIN) and "Example.Hash........: <hash>" (the actual hash). Anchor on the dotted
+	# hash line (2+ dots directly after "Hash", which the ".Format" line never has) and
+	# explicitly skip ".Format", so we never capture the format word as a bogus hash.
+	eh=$(./hashcat/hashcat.bin -m "$m" --example-hashes 2>/dev/null | grep -v -E '^Example\.Hash\.Format' | grep -m1 -E '^Example\.Hash\.{2,}:' | sed -E 's/^Example\.Hash\.+: +//') || true
 	if [ -n "$eh" ]; then
 		printf '%s\n' "$eh" > "/root/hashstash/$m"
 	fi

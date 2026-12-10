@@ -26,9 +26,24 @@ test('run-status writer is guarded so it cannot trip the ERR trap', () => {
   // Anchor on the helper DEFINITION (write_run_status() { ... }), not a call site.
   const defStart = TPL.indexOf('write_run_status() {');
   assert.ok(defStart >= 0, 'could not locate the write_run_status() definition');
-  const body = TPL.slice(defStart, defStart + 700);
+  const body = TPL.slice(defStart, defStart + 900);
   assert.match(body, /run-status\.json/, 'the helper body must target run-status.json');
   assert.match(body, /\|\|\s*true/, 'the run-status upload must be || true guarded');
+});
+
+test('run-status writer resolves aws binary itself (trap may fire before AWS_BIN is set)', () => {
+  // On an early spot interruption (before Crontab Setup assigns AWS_BIN), the trap still
+  // calls write_run_status. The helper must resolve the aws binary on its own and guard on
+  // it, or the marker is silently dropped in the exact interrupted-early window the feature
+  // is meant to catch.
+  const defStart = TPL.indexOf('write_run_status() {');
+  const body = TPL.slice(defStart, defStart + 900);
+  // The helper must not depend solely on a possibly-empty $AWS_BIN: it resolves/falls back.
+  assert.match(body, /command -v aws|AWS_BIN:-|which aws/,
+    'helper must resolve the aws binary itself, not assume AWS_BIN is set');
+  // And it must guard that the resolved binary is usable before piping into it.
+  assert.match(body, /-x "\$awsbin"|-x "\$\{?awsbin/,
+    'helper must verify the resolved aws binary is executable before use');
 });
 
 test('clean self-exit reports initiatedShutdown true before poweroff', () => {
@@ -60,6 +75,24 @@ test('wordlist inputs fetched from real bucket prefixes (wordlist/ + rules/), no
 test('hashstash is generated on-box via hashcat --example-hashes', () => {
   assert.match(TPL, /--example-hashes/, 'hashstash must be generated from hashcat --example-hashes');
   assert.match(TPL, /hashstash/, 'generation must populate the hashstash dir the sweep reads');
+});
+
+test('example-hash extraction anchors on the dotted hash line, not the .Format descriptor', () => {
+  // hashcat prints both "Example.Hash.Format.....: plain" and "Example.Hash........: <hash>".
+  // A regex like ^Example\.Hash[^:]*: grabs whichever comes first, which can be the .Format
+  // descriptor word for salted modes -> a garbage "hash". Anchor on the dotted-padding hash
+  // line so the actual hash is extracted and .Format is excluded.
+  // Anchor on the actual extraction command line (the one that pipes to grep + sed),
+  // not the first textual mention of --example-hashes (which is in a comment).
+  const cmdAt = TPL.indexOf("hashcat.bin -m \"$m\" --example-hashes");
+  assert.ok(cmdAt >= 0, 'could not find the --example-hashes extraction command');
+  const region = TPL.slice(cmdAt, cmdAt + 200);
+  assert.doesNotMatch(region, /\^Example\\\.Hash\[\^:\]\*:/,
+    'must NOT use the loose ^Example\\.Hash[^:]*: pattern (matches the .Format line)');
+  assert.match(region, /Example\\\.Hash\\\.\{2,\}:/,
+    'must anchor on the dotted-padding hash line (Example.Hash..:)');
+  assert.match(region, /grep -v -E '\^Example\\\.Hash\\\.Format/,
+    'must explicitly exclude the .Format descriptor line');
 });
 
 test('wordlist provisioning happens before the resume pull of the wordlist results', () => {
