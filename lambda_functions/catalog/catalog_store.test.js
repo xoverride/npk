@@ -288,3 +288,13 @@ test('getActiveRun does not call reconcile when the record has no fleetIds', asy
   const reconcile = async () => { throw new Error('reconcile should not be called'); };
   assert.deepEqual(await store.getActiveRun(reconcile), rec);
 });
+
+test("putRunStatus 'stopped' is terminal: clears active pointer, getActiveRun null", async () => {
+  process.env.catalogTable = 'tbl';
+  const d = fakeDynamoMulti();
+  const store = createStore(() => d);
+  await store.putRunStatus('r1', { runId: 'r1', state: 'launched' });
+  await store.putRunStatus('r1', { runId: 'r1', state: 'stopped' });
+  assert.deepEqual(JSON.parse(d.items['benchrun:active'].value.S), { runId: null });
+  assert.equal(await store.getActiveRun(), null);
+});

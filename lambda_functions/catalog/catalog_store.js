@@ -10,7 +10,7 @@ const SPEEDVER_PREFIX = 'speedver:';
 const MISS_PREFIX = 'benchmark-miss:';
 const RUN_PREFIX = 'benchrun:';
 const ACTIVE_PK = 'benchrun:active';
-const TERMINAL_STATES = new Set(['results-in', 'failed', 'stale']);
+const TERMINAL_STATES = new Set(['results-in', 'failed', 'stale', 'stopped']);
 
 const hasData = (m) => m && typeof m === 'object' && Object.keys(m).length > 0;
 
