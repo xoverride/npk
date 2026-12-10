@@ -175,6 +175,42 @@ function encodeUserData(script) {
   return zlib.gzipSync(Buffer.from(script, 'utf8')).toString('base64');
 }
 
+// Terminal spot-fleet states: a fleet in one of these (or absent from the describe
+// response → deleted) will never launch an instance for this run.
+const TERMINAL_FLEET_STATES = new Set(['cancelled', 'cancelled_running', 'cancelled_terminating', 'deleted']);
+
+// Build a reconciler the catalog store's getActiveRun can call to check live spot-fleet
+// state. reconcile(fleetIds) describes the run's fleets (ONE DescribeSpotFleetRequests per
+// region, IDs batched) and returns { allTerminal, fleets } where fleets carries per-fleet
+// { type, region, fleetId, state, activityStatus } for the status endpoint. A fleet missing
+// from the response is reported as 'deleted' (terminal). Fails open: any describe error
+// returns null so a throttle/transient never marks a run stale or blocks a launch.
+function makeFleetReconciler(ec2Factory) {
+  return async function reconcile(fleetIds) {
+    try {
+      const byRegion = {};
+      for (const f of fleetIds) (byRegion[f.region] = byRegion[f.region] || []).push(f);
+      const stateById = {};
+      for (const region of Object.keys(byRegion)) {
+        const ids = byRegion[region].map((f) => f.fleetId);
+        const res = await ec2Factory(region).describeSpotFleetRequests({ SpotFleetRequestIds: ids }).promise();
+        for (const cfg of (res && res.SpotFleetRequestConfigs) || []) {
+          stateById[cfg.SpotFleetRequestId] = { state: cfg.SpotFleetRequestState, activityStatus: cfg.ActivityStatus == null ? null : cfg.ActivityStatus };
+        }
+      }
+      const fleets = fleetIds.map((f) => {
+        const s = stateById[f.fleetId] || { state: 'deleted', activityStatus: null };
+        return { type: f.type, region: f.region, fleetId: f.fleetId, state: s.state, activityStatus: s.activityStatus };
+      });
+      const allTerminal = fleets.every((f) => TERMINAL_FLEET_STATES.has(f.state));
+      return { allTerminal, fleets };
+    } catch (e) {
+      console.log('fleet reconcile failed (fail-open)', e);
+      return null;
+    }
+  };
+}
+
 // variables.subnets: per-AZ map { az: subnetId }, or keyed by region first.
 function subnetsFor(env, region) {
   const raw = typeof env.subnets === 'string' ? JSON.parse(env.subnets) : (env.subnets || {});
@@ -429,7 +465,7 @@ async function statusHandler(event, deps = {}) {
   return respond(d.env, event, 200, run);
 }
 
-module.exports = { decodeSettingValue, handler, statusHandler, admit, normalizeTypes, spotPriceFor, renderUserdata, encodeUserData, DEFAULT_MAX_RUN_SECONDS, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES };
+module.exports = { decodeSettingValue, handler, statusHandler, admit, normalizeTypes, spotPriceFor, renderUserdata, encodeUserData, makeFleetReconciler, DEFAULT_MAX_RUN_SECONDS, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES };
 
 // One LaunchSpecification per AZ subnet for this instance type.
 function buildSpecs({ type, imageId, template, subnets, env, region, maxCost, modes, wordlistModes }) {

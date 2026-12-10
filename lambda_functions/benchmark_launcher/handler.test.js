@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const zlib = require('zlib');
-const { handler, statusHandler, admit, decodeSettingValue, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES } = require('./main');
+const { handler, statusHandler, admit, decodeSettingValue, makeFleetReconciler, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES } = require('./main');
 
 // UserData ships gzip-then-base64 (EC2 16KB limit; cloud-init decompresses on boot).
 // Decode it the inverse way to read the rendered script back out in assertions.
@@ -488,4 +488,78 @@ test('unset wordlist setting yields empty WORDLIST_MODES', async () => {
 test('readSetting throwing does not fail the launch (default list, empty wordlist)', async () => {
   const ud = await launchUserdata(async () => { throw new Error('ddb down'); });
   assert.equal(ud, `MODES="${DEFAULT_JOINED}" WORDLIST_MODES=""`);
+});
+
+// --- Task 2: makeFleetReconciler ------------------------------------------------------
+
+// Build a fake ec2 whose describeSpotFleetRequests returns configs for the given state map
+// { fleetId: { state, activityStatus } }. Records each call's SpotFleetRequestIds.
+function fakeFleetEc2(stateMap, { throws = false } = {}) {
+  const calls = [];
+  return {
+    calls,
+    describeSpotFleetRequests: (p) => ({ promise: async () => {
+      calls.push(p.SpotFleetRequestIds);
+      if (throws) throw new Error('throttled');
+      const configs = (p.SpotFleetRequestIds || [])
+        .filter((id) => stateMap[id])
+        .map((id) => ({ SpotFleetRequestId: id, SpotFleetRequestState: stateMap[id].state, ActivityStatus: stateMap[id].activityStatus }));
+      return { SpotFleetRequestConfigs: configs };
+    } }),
+  };
+}
+
+test('makeFleetReconciler: all fleets cancelled → allTerminal true', async () => {
+  const ec2 = fakeFleetEc2({ 'sfr-1': { state: 'cancelled' }, 'sfr-2': { state: 'cancelled_terminating' } });
+  const reconcile = makeFleetReconciler(() => ec2);
+  const r = await reconcile([
+    { type: 'g5.xlarge', region: 'us-east-1', fleetId: 'sfr-1' },
+    { type: 'g4dn.xlarge', region: 'us-east-1', fleetId: 'sfr-2' },
+  ]);
+  assert.equal(r.allTerminal, true);
+  assert.equal(r.fleets.length, 2);
+  assert.equal(r.fleets[0].state, 'cancelled');
+});
+
+test('makeFleetReconciler: one active one cancelled → allTerminal false, fleets reflect both', async () => {
+  const ec2 = fakeFleetEc2({ 'sfr-1': { state: 'active', activityStatus: 'fulfilled' }, 'sfr-2': { state: 'cancelled' } });
+  const reconcile = makeFleetReconciler(() => ec2);
+  const r = await reconcile([
+    { type: 'g5.xlarge', region: 'us-east-1', fleetId: 'sfr-1' },
+    { type: 'g4dn.xlarge', region: 'us-east-1', fleetId: 'sfr-2' },
+  ]);
+  assert.equal(r.allTerminal, false);
+  assert.equal(r.fleets[0].state, 'active');
+  assert.equal(r.fleets[0].activityStatus, 'fulfilled');
+});
+
+test('makeFleetReconciler: fleet absent from response → treated terminal (deleted)', async () => {
+  const ec2 = fakeFleetEc2({ 'sfr-1': { state: 'cancelled' } }); // sfr-2 absent
+  const reconcile = makeFleetReconciler(() => ec2);
+  const r = await reconcile([
+    { type: 'g5.xlarge', region: 'us-east-1', fleetId: 'sfr-1' },
+    { type: 'g4dn.xlarge', region: 'us-east-1', fleetId: 'sfr-2' },
+  ]);
+  const sfr2 = r.fleets.find((f) => f.fleetId === 'sfr-2');
+  assert.equal(sfr2.state, 'deleted');
+  assert.equal(sfr2.activityStatus, null);
+  assert.equal(r.allTerminal, true); // both terminal (cancelled + deleted)
+});
+
+test('makeFleetReconciler: describe throws → returns null (fail open)', async () => {
+  const ec2 = fakeFleetEc2({}, { throws: true });
+  const reconcile = makeFleetReconciler(() => ec2);
+  const r = await reconcile([{ type: 'g5.xlarge', region: 'us-east-1', fleetId: 'sfr-1' }]);
+  assert.equal(r, null);
+});
+
+test('makeFleetReconciler: batches fleet IDs by region into one describe per region', async () => {
+  const ec2 = fakeFleetEc2({ 'sfr-1': { state: 'active' }, 'sfr-2': { state: 'active' } });
+  const reconcile = makeFleetReconciler(() => ec2);
+  await reconcile([
+    { type: 'g5.xlarge', region: 'us-east-1', fleetId: 'sfr-1' },
+    { type: 'g4dn.xlarge', region: 'us-east-1', fleetId: 'sfr-2' },
+  ]);
+  assert.equal(ec2.calls.length, 1);
+  assert.deepEqual(ec2.calls[0], ['sfr-1', 'sfr-2']);
 });
