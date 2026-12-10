@@ -271,6 +271,11 @@ async function handler(event, deps = {}) {
     if (route === 'misses') return missesHandler(event, deps);
     return statusHandler(event, deps);
   }
+  // POST /benchmark/stop stops the active run; any other POST is a launch.
+  const postPath = String((event && (event.path || event.resource)) || '').replace(/\/+$/, '');
+  if (event && event.httpMethod === 'POST' && /\/stop$/.test(postPath)) {
+    return stopHandler(event, deps);
+  }
   const d = resolveDeps(deps);
   const { env } = d;
   const reply = (code, body) => respond(env, event, code, body);

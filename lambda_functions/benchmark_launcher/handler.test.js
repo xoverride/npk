@@ -665,3 +665,23 @@ test('stop with no fleetIds marks stopped without any cancel call (force clear)'
   assert.equal(m.cancels.length, 0, 'no fleetIds means nothing to cancel');
   assert.equal(m.runs['run1'].state, 'stopped');
 });
+
+// --- Task 3: POST /benchmark/stop dispatch --------------------------------------------
+
+test('POST /benchmark/stop routes to stopHandler', async () => {
+  const m = makeDeps();
+  m.setActive({ runId: 'run1', state: 'launched', fleetIds: [{ type: 'g5.xlarge', region: 'us-east-1', fleetId: 'sfr-1' }] });
+  const res = await handler({ httpMethod: 'POST', path: '/v1/benchmark/stop', body: JSON.stringify({ runId: 'run1' }), headers: {} }, m.deps);
+  const body = JSON.parse(res.body);
+  assert.equal(body.state, 'stopped', 'a POST to /stop must stop, not launch');
+  assert.equal(body.stopped, true);
+});
+
+test('POST /benchmark (no /stop) still launches', async () => {
+  const m = makeDeps();
+  const res = await handler({ httpMethod: 'POST', path: '/v1/benchmark', body: JSON.stringify({ types: ['g5.xlarge'], region: 'us-east-1' }), headers: {} }, m.deps);
+  assert.equal(res.statusCode, 200);
+  const body = JSON.parse(res.body);
+  assert.equal(body.runId, 'run1');
+  assert.ok(body.summary, 'a plain POST /benchmark must still launch');
+});
