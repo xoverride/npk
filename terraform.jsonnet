@@ -672,6 +672,10 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 				"ec2:DescribeSpotPriceHistory",
 				"ec2:DescribeInstances",
 				"ec2:RequestSpotFleet",
+				// Fleet-state reconciliation (getActiveRun) describes the active run's fleets
+				// to detect ones that died without a self-report. Without this the reconciler
+				// fails open and a stuck run relies on the ~350-min TTL instead.
+				"ec2:DescribeSpotFleetRequests",
 				"ec2:RunInstances",
 				"ec2:CreateTags"
 			],
@@ -688,7 +692,12 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 			actions: [
 				"iam:PassRole"
 			],
+			// The launcher passes the dedicated npk_benchmark_node profile (role
+			// npk_benchmark_role) when it requests a benchmark spot fleet, so it MUST be
+			// allowed to PassRole that role. npk_fleet_role is the spot-fleet service role.
+			// (npk_instance_role is the legacy campaign-node role, kept for compatibility.)
 			resources: [
+				"${aws_iam_role.npk_benchmark_role.arn}",
 				"${aws_iam_role.npk_instance_role.arn}",
 				"${aws_iam_role.npk_fleet_role.arn}"
 			]
