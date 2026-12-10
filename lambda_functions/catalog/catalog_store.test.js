@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createStore } = require('./catalog_store');
+const { createStore, isAtLeastAsComplete } = require('./catalog_store');
 
 function fakeDynamo() {
   const d = { item: null, getParams: null, putParams: null };
@@ -117,6 +117,66 @@ test('listSpeeds follows LastEvaluatedKey across pages and returns the union', a
   assert.equal(calls[0].ExclusiveStartKey, undefined);
   assert.deepEqual(calls[1].ExclusiveStartKey, { pk: { S: 'speeds:g5.xlarge' } });
   assert.equal(calls[1].ExpressionAttributeValues[':p'].S, 'speeds:');
+});
+
+test('isAtLeastAsComplete: candidate must have mask; may not drop existing wordlist', () => {
+  const full = { mask: { 0: 1 }, wordlist: { 0: 2 } };
+  const maskOnly = { mask: { 0: 1 }, wordlist: {} };
+  const empty = { mask: {}, wordlist: {} };
+  assert.equal(isAtLeastAsComplete(full, null), true);        // first-ever
+  assert.equal(isAtLeastAsComplete(maskOnly, null), true);    // first-ever, mask-only still current
+  assert.equal(isAtLeastAsComplete(empty, null), false);      // no mask -> not a candidate
+  assert.equal(isAtLeastAsComplete(full, maskOnly), true);    // full over mask-only: advance
+  assert.equal(isAtLeastAsComplete(maskOnly, full), false);   // mask-only over full: do NOT regress
+  assert.equal(isAtLeastAsComplete(full, full), true);        // equal completeness: advance
+});
+
+test('putSpeedsVersion: first benchmark writes a version and becomes current', async () => {
+  process.env.catalogTable = 'tbl';
+  const d = fakeDynamoMulti();
+  const store = createStore(() => d);
+  const speeds = { mask: { 0: 10 }, wordlist: { 0: 20 }, benchmarkedAt: 5, hashcatVersion: '7.1.2' };
+  await store.putSpeedsVersion('g5.xlarge', speeds, { runId: 'r1', region: 'us-east-1' });
+  // An immutable speedver item exists.
+  const verKeys = Object.keys(d.items).filter((k) => k.startsWith('speedver:g5.xlarge:'));
+  assert.equal(verKeys.length, 1);
+  const ver = JSON.parse(d.items[verKeys[0]].value.S);
+  assert.deepEqual(ver.mask, { 0: 10 });
+  assert.equal(ver.runId, 'r1');
+  assert.ok(ver.versionId);
+  // speeds:<type> pointer resolves inline to the current version's speeds + metadata.
+  const cur = await store.getSpeeds('g5.xlarge');
+  assert.deepEqual(cur.mask, { 0: 10 });
+  assert.deepEqual(cur.wordlist, { 0: 20 });
+  assert.equal(cur.current, ver.versionId);
+});
+
+test('putSpeedsVersion: full run after mask-only advances the pointer', async () => {
+  process.env.catalogTable = 'tbl';
+  const d = fakeDynamoMulti();
+  const store = createStore(() => d);
+  await store.putSpeedsVersion('g5.xlarge', { mask: { 0: 1 }, wordlist: {} }, { runId: 'r1' });
+  await store.putSpeedsVersion('g5.xlarge', { mask: { 0: 1 }, wordlist: { 0: 9 } }, { runId: 'r2' });
+  const cur = await store.getSpeeds('g5.xlarge');
+  assert.deepEqual(cur.wordlist, { 0: 9 }); // pointer advanced to the full version
+  const verKeys = Object.keys(d.items).filter((k) => k.startsWith('speedver:g5.xlarge:'));
+  assert.equal(verKeys.length, 2); // both versions recorded immutably
+});
+
+test('putSpeedsVersion: mask-only after full records a version but does NOT regress', async () => {
+  process.env.catalogTable = 'tbl';
+  const d = fakeDynamoMulti();
+  const store = createStore(() => d);
+  await store.putSpeedsVersion('g5.xlarge', { mask: { 0: 1 }, wordlist: { 0: 9 } }, { runId: 'r1' });
+  const fullCur = await store.getSpeeds('g5.xlarge');
+  await store.putSpeedsVersion('g5.xlarge', { mask: { 0: 2 }, wordlist: {} }, { runId: 'r2' });
+  const cur = await store.getSpeeds('g5.xlarge');
+  // Pointer still resolves to the full (wordlist-bearing) version — not clobbered.
+  assert.deepEqual(cur.wordlist, { 0: 9 });
+  assert.equal(cur.current, fullCur.current);
+  // But the mask-only run is still recorded as an immutable version (history preserved).
+  const verKeys = Object.keys(d.items).filter((k) => k.startsWith('speedver:g5.xlarge:'));
+  assert.equal(verKeys.length, 2);
 });
 
 test('putRunStatus writes benchrun:<id>; launched sets active pointer', async () => {

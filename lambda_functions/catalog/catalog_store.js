@@ -6,10 +6,23 @@
 const PK = 'catalog';
 
 const SPEEDS_PREFIX = 'speeds:';
+const SPEEDVER_PREFIX = 'speedver:';
 const MISS_PREFIX = 'benchmark-miss:';
 const RUN_PREFIX = 'benchrun:';
 const ACTIVE_PK = 'benchrun:active';
 const TERMINAL_STATES = new Set(['results-in', 'failed', 'stale']);
+
+const hasData = (m) => m && typeof m === 'object' && Object.keys(m).length > 0;
+
+// Pure completeness rule for the never-regress pointer. A candidate may become the
+// current version only if it has mask data AND does not drop wordlist data the current
+// version already has. First-ever (no current) accepts any candidate that has mask data.
+function isAtLeastAsComplete(candidate, current) {
+  if (!hasData(candidate && candidate.mask)) return false; // no mask -> never current
+  if (!current) return true;                                // first real benchmark
+  if (hasData(current.wordlist) && !hasData(candidate.wordlist)) return false; // would regress
+  return true;
+}
 
 async function getValue(getClient, pk) {
   const res = await getClient().getItem({
@@ -56,6 +69,29 @@ function createStore(getClient) {
     async putSpeeds(instanceType, speeds) {
       await putValue(getClient, SPEEDS_PREFIX + instanceType, speeds);
       return speeds;
+    },
+
+    // Immutable, dated benchmark versions + a never-regress current pointer.
+    // Writes an immutable speedver:<type>:<versionId> snapshot (never overwritten),
+    // then advances speeds:<type> ONLY if the candidate is at least as complete as the
+    // current version (see isAtLeastAsComplete). speeds:<type> resolves inline — it
+    // holds the current version's full speeds PLUS { versionId, current, updatedAt } so
+    // getSpeeds/listSpeeds/mergeSpeeds keep reading it as a plain speeds object.
+    // provenance is folded onto the version item (e.g. { runId, region }).
+    async putSpeedsVersion(instanceType, speeds, provenance = {}) {
+      const versionId = `${Math.floor(Date.now() / 1000)}-${require('crypto').randomBytes(3).toString('hex')}`;
+      const version = Object.assign({}, speeds, provenance, { versionId });
+      await putValue(getClient, `${SPEEDVER_PREFIX}${instanceType}:${versionId}`, version);
+
+      const current = await getValue(getClient, SPEEDS_PREFIX + instanceType);
+      if (isAtLeastAsComplete(speeds, current)) {
+        const pointer = Object.assign({}, speeds, {
+          versionId, current: versionId, updatedAt: Math.floor(Date.now() / 1000),
+        });
+        await putValue(getClient, SPEEDS_PREFIX + instanceType, pointer);
+        return pointer;
+      }
+      return current; // pointer unchanged — did not regress completeness
     },
 
     // Returns { [instanceType]: speedsObj } for every "speeds:" item.
@@ -153,6 +189,7 @@ module.exports = {
   putCatalog: defaultStore.putCatalog,
   getSpeeds: defaultStore.getSpeeds,
   putSpeeds: defaultStore.putSpeeds,
+  putSpeedsVersion: defaultStore.putSpeedsVersion,
   listSpeeds: defaultStore.listSpeeds,
   getMisses: defaultStore.getMisses,
   putRunStatus: defaultStore.putRunStatus,
@@ -160,4 +197,5 @@ module.exports = {
   setActiveRun: defaultStore.setActiveRun,
   getActiveRun: defaultStore.getActiveRun,
   createStore,
+  isAtLeastAsComplete,
 };
