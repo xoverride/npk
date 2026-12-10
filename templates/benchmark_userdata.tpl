@@ -51,8 +51,28 @@ cleanup_and_sync_logs() {
         fi
     fi
 
+    # Terminal self-report: this instance did NOT initiate its own shutdown — a
+    # signal/interruption/watchdog did. Always needs-investigation. Guarded so it
+    # can never trip the (already-running) ERR trap.
+    write_run_status false "needs-investigation" "terminated by signal/interruption (SIGTERM/ERR/watchdog) - see cloud-init log" || true
+
     echo "[SHUTDOWN] Cleanup complete, exiting..."
     exit 0
+}
+
+# Writes a terminal status marker so NPK can tell a clean self-initiated shutdown
+# ("all good" vs "needs-investigation") from a killed/interrupted instance.
+# Args: $1 initiatedShutdown (true|false), $2 outcome, $3 reason. The key does NOT
+# match the parser's result-file regex, so it is a no-op trigger for the speeds path
+# and is picked up by the parser's dedicated status-marker branch instead.
+write_run_status() {
+    local initiated="$1" outcome="$2" reason="$3"
+    [ -n "$USERDATA" ] && [ -n "$S3PFX" ] || return 0
+    local finished
+    finished=$(date +%s)
+    printf '{"instanceType":"%s","instanceId":"%s","initiatedShutdown":%s,"outcome":"%s","reason":"%s","finishedAt":%s}\n' \
+        "$INSTANCE_TYPE" "$INSTANCEID" "$initiated" "$outcome" "$reason" "$finished" \
+        | $AWS_BIN --region $USERDATAREGION s3 cp - "s3://$USERDATA/$S3PFX/run-status.json" || true
 }
 
 # Register trap handlers for SIGTERM (termination) and SIGINT (Ctrl+C)
@@ -286,8 +306,14 @@ if [[ $WORDLIST_OK -eq 1 ]]; then
 	sync
 	aws --region $USERDATAREGION s3 cp /potfiles/wordlist-benchmark-results.txt s3://$USERDATA/$S3PFX/wordlist-benchmark-results.txt || echo "[!] wordlist results upload failed"
 	log_perf "Wordlist Benchmark" "DONE"
+	RUN_OUTCOME="ok"
+	RUN_REASON="mask + wordlist benchmark complete"
 else
-	echo "[!] Wordlist inputs unavailable in components-v3 - skipping wordlist benchmark (mask-only; mask results already uploaded)"
+	echo "[!] Wordlist inputs unavailable - skipping wordlist benchmark (mask-only; mask results already uploaded)"
+	# A clean exit is still "needs-investigation": the wordlist sweep silently did not
+	# run, which a human should see (otherwise mask-only looks identical to full success).
+	RUN_OUTCOME="needs-investigation"
+	RUN_REASON="mask-only: wordlist inputs unavailable (rockyou/OneRuleToRuleThemAll/hashstash)"
 fi
 
 echo "[*] Flushing logs to disk before final sync..."
@@ -297,6 +323,12 @@ sleep 3
 log_perf "Final S3 Sync" "START"
 bash /root/flush.sh || true
 log_perf "Final S3 Sync" "DONE"
+
+# Terminal self-report: THIS instance initiated its own shutdown. Outcome is "ok"
+# only if both mask and wordlist completed; mask-only (or an earlier fault) reports
+# needs-investigation with a reason naming what to look at. Default to
+# needs-investigation if the verdict vars were never set (e.g. mask phase bailed).
+write_run_status true "$${RUN_OUTCOME:-needs-investigation}" "$${RUN_REASON:-run ended before verdict was set - see cloud-init log}" || true
 
 log_perf "Node Complete" "DONE"
 sleep 30
