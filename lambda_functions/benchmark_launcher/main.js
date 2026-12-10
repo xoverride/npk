@@ -179,8 +179,11 @@ function encodeUserData(script) {
 }
 
 // Terminal spot-fleet states: a fleet in one of these (or absent from the describe
-// response → deleted) will never launch an instance for this run.
-const TERMINAL_FLEET_STATES = new Set(['cancelled', 'cancelled_running', 'cancelled_terminating', 'deleted']);
+// response → deleted) has no instance that could still produce a result for this run.
+// NOTE: cancelled_running is deliberately EXCLUDED — the fleet is cancelled but its
+// existing instance keeps running (and may still be benchmarking / about to self-report),
+// so counting it terminal could stale the run and let a new launch race the live instance.
+const TERMINAL_FLEET_STATES = new Set(['cancelled', 'cancelled_terminating', 'deleted']);
 
 // Build a reconciler the catalog store's getActiveRun can call to check live spot-fleet
 // state. reconcile(fleetIds) describes the run's fleets (ONE DescribeSpotFleetRequests per

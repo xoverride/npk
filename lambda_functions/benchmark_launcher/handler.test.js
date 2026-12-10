@@ -546,6 +546,18 @@ test('makeFleetReconciler: fleet absent from response → treated terminal (dele
   assert.equal(r.allTerminal, true); // both terminal (cancelled + deleted)
 });
 
+test('makeFleetReconciler: cancelled_running is NOT terminal (its instance may still run)', async () => {
+  // A fleet in cancelled_running is cancelled but its existing instance keeps running — it
+  // may still be benchmarking and about to self-report. Treating it terminal would stale the
+  // run and let a new launch race the still-live instance (double spend). It must keep the
+  // run active (allTerminal false) while still appearing in the fleets detail.
+  const ec2 = fakeFleetEc2({ 'sfr-1': { state: 'cancelled_running', activityStatus: 'fulfilled' } });
+  const reconcile = makeFleetReconciler(() => ec2);
+  const r = await reconcile([{ type: 'g5.xlarge', region: 'us-east-1', fleetId: 'sfr-1' }]);
+  assert.equal(r.allTerminal, false);
+  assert.equal(r.fleets[0].state, 'cancelled_running');
+});
+
 test('makeFleetReconciler: describe throws → returns null (fail open)', async () => {
   const ec2 = fakeFleetEc2({}, { throws: true });
   const reconcile = makeFleetReconciler(() => ec2);
