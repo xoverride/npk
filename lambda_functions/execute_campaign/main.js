@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const zlib = require('zlib');
 const aws = require('aws-sdk');
 const { amiNameFor } = require('./catalog_core');
 const { getCatalog } = require('./catalog_store');
@@ -487,8 +488,11 @@ exports.main = async function(event, context, callback) {
 
 		// Build a launchSpecification for each AZ in the target region.
 
-		const instance_userdata = new Buffer.from(fs.readFileSync(__dirname + '/userdata.sh', 'utf-8')
-			.replace("{{APIGATEWAY}}", process.env.apigateway))
+		// gzip before base64: EC2 limits UserData to 16384 transmitted bytes, and cloud-init
+		// on the AL2/AL2023 AMI auto-decompresses gzipped user-data on boot. The rendered
+		// userdata.sh exceeds the limit as plain base64 (see templates/userdata.size.test.js).
+		const instance_userdata = zlib.gzipSync(Buffer.from(fs.readFileSync(__dirname + '/userdata.sh', 'utf-8')
+			.replace("{{APIGATEWAY}}", process.env.apigateway)))
 			.toString('base64');
 
 		const launchSpecificationTemplate = {

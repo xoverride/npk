@@ -112,10 +112,13 @@ exports.main = async function(event, context, callback) {
 		}
 
 		// Build a launchSpecification for each AZ in the target region.
-		const instance_userdata = new Buffer.from(fs.readFileSync(__dirname + '/userdata.sh', 'utf-8')
+		// gzip before base64: EC2 limits UserData to 16384 transmitted bytes, and cloud-init
+		// on the AL2/AL2023 AMI auto-decompresses gzipped user-data on boot. The rendered
+		// userdata.sh exceeds the limit as plain base64 (see templates/userdata.size.test.js).
+		const instance_userdata = zlib.gzipSync(Buffer.from(fs.readFileSync(__dirname + '/userdata.sh', 'utf-8')
 			.replace("{{targetfile}}", `s3://${bucket}/${key}`)
 			.replace("{{targetfiletype}}", type)
-			.replace("{{dictionarybucket}}", variables.dictionaryBucket))
+			.replace("{{dictionarybucket}}", variables.dictionaryBucket)))
 			.toString('base64');
 
 		const images = await ec2.describeImages({
