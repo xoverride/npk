@@ -80,7 +80,8 @@
 						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark" % apiName,
 						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark/status" % apiName,
 						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark/misses" % apiName,
-						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark/config" % apiName
+						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark/config" % apiName,
+						"${aws_api_gateway_deployment.%s.execution_arn}*/benchmark/stop" % apiName
 					]
 				}, {
 					sid: "adminSettings",

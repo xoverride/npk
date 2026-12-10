@@ -187,6 +187,26 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 							}
   						}
   					}
+  				}, {
+  					// Admin-tier stop: cancels the active run's fleets and marks it terminal.
+  					pathPart: "stop",
+  					methods: {
+  						POST: {
+  							lambdaIntegration: "benchmark_launcher",
+  							parameters: {
+  								authorization: "AWS_IAM"
+  							}
+  						},
+  						OPTIONS: {
+  							optionsIntegration: true,
+  							parameters: {
+		  						authorization: "NONE",
+		  						request_parameters: {
+									"method.request.path.proxy": true
+								}
+							}
+  						}
+  					}
   				}]
   			}, {
   				pathPart: "userproxy",
@@ -676,6 +696,8 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 				// to detect ones that died without a self-report. Without this the reconciler
 				// fails open and a stuck run relies on the ~350-min TTL instead.
 				"ec2:DescribeSpotFleetRequests",
+				// The admin Stop control cancels the active run's fleets (TerminateInstances).
+				"ec2:CancelSpotFleetRequests",
 				"ec2:RunInstances",
 				"ec2:CreateTags"
 			],

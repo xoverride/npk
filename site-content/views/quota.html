@@ -134,7 +134,20 @@
               <div ng-if="benchmarkRun.state && benchmarkRun.state != 'idle'">
                 <a ng-href="{{ benchmarkLogUrl() }}" target="_blank" rel="noopener">View logs in S3</a>
               </div>
-              <button class="btn btn-sm btn-outline-light mt-2" ng-click="refreshBenchmarkStatus(true)">Refresh status</button>
+              <div class="mt-2">
+                <button class="btn btn-sm btn-outline-light mr-2" ng-click="refreshBenchmarkStatus(true)" ng-disabled="benchmarkBusy">Refresh status</button>
+                <button class="btn btn-sm btn-outline-danger"
+                        ng-if="benchmarkRun.runId && ['idle','failed','stale','stopped','complete','completed','results-in','done'].indexOf(benchmarkRun.state) === -1"
+                        ng-click="confirmStopBenchmark()" ng-disabled="benchmarkBusy">Stop benchmark</button>
+              </div>
+              <div class="alert alert-danger mt-2" ng-if="benchmarkStopConfirming">
+                <b>Confirm: stop this run.</b>
+                <div>This cancels the run's spot fleets (terminating any instances) and marks the run stopped. It cannot be resumed.</div>
+                <div class="mt-2">
+                  <button class="btn btn-danger btn-sm mr-2" ng-click="stopBenchmark()" ng-disabled="benchmarkBusy">Confirm and stop</button>
+                  <button class="btn btn-secondary btn-sm" ng-click="cancelStopBenchmark()" ng-disabled="benchmarkBusy">Cancel</button>
+                </div>
+              </div>
             </div>
           </div>
         </div>

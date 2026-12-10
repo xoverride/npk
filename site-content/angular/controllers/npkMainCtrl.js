@@ -2888,6 +2888,7 @@ angular
     $scope.benchmarkTypes = [];
     $scope.benchmarkRegion = '';
     $scope.benchmarkConfirming = false;
+    $scope.benchmarkStopConfirming = false;
     $scope.benchmarkBusy = false;
     $scope.benchmarkRun = null;
     $scope.benchmarkError = null;
@@ -2898,7 +2899,7 @@ angular
     var benchmarkLeaving = false; // set on navigation so an in-flight response cannot re-arm polling
     var BENCHMARK_POLL_MS = 15000;
     // Terminal states stop polling; unknown states keep polling (bounded by route change).
-    var BENCHMARK_TERMINAL = ['idle', 'failed', 'stale', 'complete', 'completed', 'results-in', 'done'];
+    var BENCHMARK_TERMINAL = ['idle', 'failed', 'stale', 'stopped', 'complete', 'completed', 'results-in', 'done'];
 
     function buildBenchmarkTypes() {
       var previous = {};
@@ -3111,6 +3112,36 @@ angular
 
     $scope.cancelBenchmark = function() {
       $scope.benchmarkConfirming = false;
+    };
+
+    $scope.confirmStopBenchmark = function() {
+      $scope.benchmarkStopConfirming = true;
+    };
+    $scope.cancelStopBenchmark = function() {
+      $scope.benchmarkStopConfirming = false;
+    };
+    $scope.stopBenchmark = function() {
+      $scope.benchmarkStopConfirming = false;
+      $scope.benchmarkBusy = true;
+      $scope.benchmarkError = null;
+      var runId = $scope.benchmarkRun && $scope.benchmarkRun.runId;
+      signedBenchmarkCall('POST', '/v1/benchmark/stop', { runId: runId }).done(function(data) {
+        if (typeof data === 'string') {
+          try { data = JSON.parse(data); } catch (e) { data = {}; }
+        }
+        $scope.benchmarkBusy = false;
+        stopBenchmarkPolling();
+        if (data.failed && data.failed.length) {
+          $scope.benchmarkError = 'Stopped, but these fleets could not be cancelled (check the EC2 console): ' + data.failed.join(', ');
+        }
+        // Pull the now-terminal status so the panel reflects the stop.
+        $scope.refreshBenchmarkStatus(false);
+        $scope.$applyAsync();
+      }).fail(function(data) {
+        $scope.benchmarkBusy = false;
+        $scope.benchmarkError = benchmarkErrorText(data);
+        $scope.$applyAsync();
+      });
     };
 
     function stopBenchmarkPolling() {
