@@ -271,58 +271,75 @@ test('handler still returns 200 with the hardware catalog when listSpeeds throws
 
 // --- Task 1: spot placement scores ---------------------------------------------------
 
-// Fake EC2 whose getSpotPlacementScores returns one region-level score per call.
-// `scoreByType` lets a test return scores for only some requested types (others absent).
+// Fake EC2 modeling the REAL getSpotPlacementScores: the API scores the request as a
+// whole and returns ONE region/AZ entry with NO InstanceType field. To get a per-type
+// score the caller must issue one call per instance type. This fake enforces that —
+// it asserts a single-type request and returns one { Region, Score } entry (no
+// InstanceType), exactly as AWS does. `scoreByType` sets each type's score; a type
+// mapped to null returns an empty SpotPlacementScores (AWS gave no score).
 function fakeScoreEc2(opts) {
   const o = opts || {};
   return () => (region) => ({
     getSpotPlacementScores: (params) => ({
       promise: async () => {
-        if (o.calls) o.calls.push({ region, types: params.InstanceTypes });
-        if (o.throws) throw new Error('throttled');
         const types = params.InstanceTypes || [];
-        // Real AWS returns one entry per requested type, carrying InstanceType.
-        const SpotPlacementScores = types
-          .filter((t) => !o.scoreByType || o.scoreByType[t] !== undefined)
-          .map((t) => ({ InstanceType: t, Region: params.RegionNames[0], Score: o.scoreByType ? o.scoreByType[t] : 7 }));
-        return { SpotPlacementScores };
+        if (o.calls) o.calls.push({ region, types });
+        if (o.throws) throw new Error('throttled');
+        assert.equal(types.length, 1, 'real getSpotPlacementScores must be called one type at a time');
+        const t = types[0];
+        const score = o.scoreByType ? o.scoreByType[t] : 7;
+        if (score === undefined || score === null) return { SpotPlacementScores: [] };
+        // NOTE: real response entries have NO InstanceType field.
+        return { SpotPlacementScores: [{ Region: params.RegionNames[0], Score: score }] };
       },
     }),
   });
 }
 
-test('getSpotScores maps requested types to region-wide scores', async () => {
-  const ec2Factory = fakeScoreEc2({ scoreByType: { 'g5.xlarge': 9, 'g6f.large': 1 } })();
+test('getSpotScores returns a distinct per-type score (one EC2 call per type)', async () => {
+  const calls = [];
+  const ec2Factory = fakeScoreEc2({ calls, scoreByType: { 'g5.xlarge': 9, 'g6f.large': 1 } })();
   const r = await getSpotScores({ ec2Factory, region: 'us-east-1', instanceTypes: ['g5.xlarge', 'g6f.large'] });
   assert.equal(r.region, 'us-east-1');
   assert.equal(typeof r.fetchedAt, 'number');
   assert.equal(r.scores['g5.xlarge'], 9);
-  assert.equal(r.scores['g6f.large'], 1);
+  assert.equal(r.scores['g6f.large'], 1, 'g6f.large must keep its OWN low score, not a blended one');
+  assert.equal(calls.length, 2, 'one call per type');
   assert.equal(r.error, undefined);
 });
 
-test('getSpotScores on EC2 error returns 200-shape empty scores and never throws', async () => {
+test('getSpotScores on EC2 error leaves scores empty and never throws', async () => {
+  // Per-type errors are isolated: every type's call throwing → every type unscored,
+  // empty map, no rejection. (No top-level `error` — that is only for a catastrophic
+  // non-per-type failure.)
   const ec2Factory = fakeScoreEc2({ throws: true })();
   const r = await getSpotScores({ ec2Factory, region: 'us-east-1', instanceTypes: ['g5.xlarge'] });
   assert.deepEqual(r.scores, {});
-  assert.equal(typeof r.error, 'string');
   assert.equal(r.region, 'us-east-1');
+  assert.equal(typeof r.fetchedAt, 'number');
 });
 
 test('getSpotScores leaves an unscored type absent (UI renders —, not 0/NaN)', async () => {
-  const ec2Factory = fakeScoreEc2({ scoreByType: { 'g5.xlarge': 8 } })(); // g6f.large unscored
+  const ec2Factory = fakeScoreEc2({ scoreByType: { 'g5.xlarge': 8, 'g6f.large': null } })(); // g6f returns no score
   const r = await getSpotScores({ ec2Factory, region: 'us-east-1', instanceTypes: ['g5.xlarge', 'g6f.large'] });
   assert.equal(r.scores['g5.xlarge'], 8);
   assert.ok(!('g6f.large' in r.scores), 'unscored type must be absent, not 0/NaN');
 });
 
-test('getSpotScores batches when types exceed the per-call cap', async () => {
-  const calls = [];
-  const ec2Factory = fakeScoreEc2({ calls })();
-  const many = Array.from({ length: 150 }, (_, i) => `t${i}.xlarge`);
-  const r = await getSpotScores({ ec2Factory, region: 'us-east-1', instanceTypes: many });
-  assert.ok(calls.length > 1, 'should split into multiple getSpotPlacementScores calls');
-  assert.equal(Object.keys(r.scores).length, 150, 'all types scored across batches');
+test('getSpotScores tolerates one type failing without losing the others', async () => {
+  // One type's call throws; the others still resolve. (Per-type isolation.)
+  const ec2Factory = (region) => ({
+    getSpotPlacementScores: (params) => ({
+      promise: async () => {
+        const t = params.InstanceTypes[0];
+        if (t === 'bad.type') throw new Error('throttled');
+        return { SpotPlacementScores: [{ Region: params.RegionNames[0], Score: 5 }] };
+      },
+    }),
+  });
+  const r = await getSpotScores({ ec2Factory, region: 'us-east-1', instanceTypes: ['good.type', 'bad.type'] });
+  assert.equal(r.scores['good.type'], 5);
+  assert.ok(!('bad.type' in r.scores), 'a failed per-type call drops only that type');
 });
 
 test('handler GET /catalog/spot-scores returns the scores shape', async () => {

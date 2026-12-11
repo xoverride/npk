@@ -132,35 +132,38 @@ function corsHeaders(event) {
   return headers;
 }
 
-// AWS caps the InstanceTypes list per getSpotPlacementScores call; chunk to stay under it.
-const SPOT_SCORE_BATCH = 100;
+// How many per-type getSpotPlacementScores calls to run at once. AWS scores a request
+// as a whole and returns ONE region/AZ score with no InstanceType — so a multi-type call
+// yields a single blended number, useless for a per-type badge. To get a distinct score
+// per type we MUST call once per type. This bounds the concurrency of those calls.
+const SPOT_SCORE_CONCURRENCY = 8;
 
-// Region-wide spot placement scores (1..10) for the given instance types. Fails SOFT:
-// any EC2 error resolves to empty scores with an `error` string — scores are advisory
-// and must never break the catalog or a launch page. A type AWS returns no score for is
-// simply absent from the map (the UI renders it as "—", never 0/NaN).
+// Per-type spot placement scores (1..10) for the given instance types. Fails SOFT: a
+// type whose call errors (or that AWS gives no score for) is simply absent from the map
+// (the UI renders "—", never 0/NaN), and the others still resolve. A catastrophic error
+// resolves to empty scores with an `error` string. Scores are advisory and must never
+// break the catalog or a launch page.
 async function getSpotScores({ ec2Factory, region, instanceTypes }) {
   const fetchedAt = Math.floor(Date.now() / 1000);
   const scores = {};
   try {
     const types = Array.from(new Set(instanceTypes || []));
-    for (let i = 0; i < types.length; i += SPOT_SCORE_BATCH) {
-      const chunk = types.slice(i, i + SPOT_SCORE_BATCH);
-      const res = await ec2Factory(region)
-        .getSpotPlacementScores({ InstanceTypes: chunk, TargetCapacity: 1, RegionNames: [region] })
-        .promise();
-      // Response carries region-level scores; map each scored entry back to its type.
-      // When AWS returns one score per requested type (InstanceType present) use it;
-      // otherwise apply the region score to the types in this chunk that AWS scored.
-      for (const s of (res && res.SpotPlacementScores) || []) {
-        if (s.InstanceType) scores[s.InstanceType] = s.Score;
-      }
-      // Fallback: region-level entries without InstanceType apply to the whole chunk.
-      const regionEntries = ((res && res.SpotPlacementScores) || []).filter((s) => !s.InstanceType);
-      if (regionEntries.length) {
-        const score = regionEntries[0].Score;
-        for (const t of chunk) if (!(t in scores)) scores[t] = score;
-      }
+    // One call per type; AWS returns a single region-level score per request. Isolate
+    // each call so one throttled/failed type never drops the rest.
+    for (let i = 0; i < types.length; i += SPOT_SCORE_CONCURRENCY) {
+      const batch = types.slice(i, i + SPOT_SCORE_CONCURRENCY);
+      await Promise.all(batch.map(async (type) => {
+        try {
+          const res = await ec2Factory(region)
+            .getSpotPlacementScores({ InstanceTypes: [type], TargetCapacity: 1, RegionNames: [region] })
+            .promise();
+          const entry = ((res && res.SpotPlacementScores) || [])[0];
+          if (entry && typeof entry.Score === 'number') scores[type] = entry.Score;
+        } catch (e) {
+          // Advisory: a single type's failure just leaves it unscored ("—").
+          console.error(`catalog: getSpotPlacementScores failed for ${type}`, e && e.message);
+        }
+      }));
     }
     return { region, fetchedAt, scores };
   } catch (e) {
