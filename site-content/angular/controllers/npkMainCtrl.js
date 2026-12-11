@@ -785,6 +785,8 @@ angular
       $scope.families = pricingSvc.families;
       // Catalog is now loaded: rebuild the speeds table so benchmarked speeds apply.
       pricingSvc.gpuSpeeds = pricingSvc.speedsTableFor($scope.attackType == 3 ? 'mask' : 'wordlist');
+      // Advisory spot placement scores; never rejects (see pricingSvc.getSpotScores).
+      pricingSvc.getSpotScores().then(function() { $scope.$applyAsync(); });
       $scope.$applyAsync();
 
       await Promise.all(Object.keys(pricingSvc.families).map(async (gpu) => {
@@ -825,6 +827,20 @@ angular
 
     $scope.catalogRefreshing = false;
 
+    // Region-wide spot placement score (1..10) for a type, or null when unknown; badge
+    // class by band. Advisory only — pricingSvc.scores is populated by getSpotScores.
+    $scope.spotScoreFor = function(type) {
+      var s = pricingSvc.scores && pricingSvc.scores[type];
+      return (typeof s === 'number') ? s : null;
+    };
+    $scope.spotScoreClass = function(type) {
+      var s = $scope.spotScoreFor(type);
+      if (s === null) { return 'badge-secondary'; }
+      if (s <= 3) { return 'badge-danger'; }
+      if (s <= 6) { return 'badge-warning'; }
+      return 'badge-success';
+    };
+
     $scope.refreshCatalog = async function() {
       if ($scope.catalogRefreshing) {
         return false;
@@ -836,6 +852,7 @@ angular
       try {
         await pricingSvc.loadCatalog(true);
         $scope.families = pricingSvc.families;
+        pricingSvc.getSpotScores(true);
       } catch (err) {
         console.error('Unable to refresh GPU catalog', err);
       }
@@ -3275,11 +3292,31 @@ angular
           $scope.refreshBenchmarkStatus(true);
           loadBenchmarkMisses();
         }
+        // Advisory spot placement scores; never rejects (see pricingSvc.getSpotScores).
+        pricingSvc.getSpotScores().then(function() { $scope.$applyAsync(); });
         $scope.$applyAsync();
       }).catch((err) => {
         console.error('Unable to load GPU catalog', err);
       });
     }
+
+    // Region-wide spot placement score (1..10) for a type, or null when unknown.
+    $scope.spotScoreFor = function(type) {
+      var s = pricingSvc.scores && pricingSvc.scores[type];
+      return (typeof s === 'number') ? s : null;
+    };
+    // Badge color class by score band; neutral when unknown.
+    $scope.spotScoreClass = function(type) {
+      var s = $scope.spotScoreFor(type);
+      if (s === null) { return 'badge-secondary'; }
+      if (s <= 3) { return 'badge-danger'; }
+      if (s <= 6) { return 'badge-warning'; }
+      return 'badge-success';
+    };
+    // Manual refresh of scores (wired to the benchmark Refresh action).
+    $scope.refreshSpotScores = function() {
+      pricingSvc.getSpotScores(true).then(function() { $scope.$applyAsync(); });
+    };
 
     var cognitoReady = $scope.$parent.cognitoSvc && $scope.$parent.cognitoSvc.onReady;
     if (cognitoReady && typeof cognitoReady.then === 'function') {
