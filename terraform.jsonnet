@@ -1527,7 +1527,7 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 					},
 					provisioner: [{
 						"local-exec": {
-							command: "cp \"%(p)s/lambda_functions/catalog/main.js\" \"%(p)s/lambda_functions/benchmark_launcher/catalog.js\" && cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/create_campaign/validate.js\" \"%(p)s/lambda_functions/benchmark_launcher/\"" % { p: sonnetry.path() }
+							command: "cp \"%(p)s/lambda_functions/catalog/main.js\" \"%(p)s/lambda_functions/benchmark_launcher/catalog.js\" && cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/catalog/fleet_reconciler.js\" \"%(p)s/lambda_functions/create_campaign/validate.js\" \"%(p)s/lambda_functions/benchmark_launcher/\"" % { p: sonnetry.path() }
 						}
 					}]
 				},
