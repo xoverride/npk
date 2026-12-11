@@ -3,10 +3,12 @@
 // Curated default hashcat mask mode list for the benchmark feature.
 // Admins override this via settings; parseModeList() is the tolerant parser
 // used for both the admin-provided value and the fallback.
+// Note: WPA modes 2500 and 16800 are deprecated in hashcat and replaced by 22000
+// (https://hashcat.net/forum/thread-10253.html); 22000 is the single curated WPA mode.
 const DEFAULT_BENCHMARK_MODES = [
   0, 100, 1000, 1100, 1400, 1700, 1800, 2100, 3200, 5500, 5600, 7400,
-  13100, 18200, 19600, 19700, 300, 400, 500, 900, 1450, 1710, 2500, 3000,
-  7500, 11600, 13400, 9400, 9600, 10500, 22000, 16800,
+  13100, 18200, 19600, 19700, 300, 400, 500, 900, 1450, 1710, 3000,
+  7500, 11600, 13400, 9400, 9600, 10500, 22000,
 ];
 
 // Coerce one raw entry to a non-negative integer, or null if it is not one.
