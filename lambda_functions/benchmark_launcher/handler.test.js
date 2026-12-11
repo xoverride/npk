@@ -20,6 +20,11 @@ const { validateInstanceAndRegion } = require('../create_campaign/validate');
 // fleet_reconciler is staged beside main.js at build; in tests, import from its real source.
 const { makeFleetReconciler } = require('../catalog/fleet_reconciler');
 
+// Base launcher env. Returned as a FRESH object each call (makeEnv) so the handler's
+// writes to env (e.g. launch bookkeeping) never leak across tests via a shared reference.
+// Tests that need a field just spread: { ...makeEnv(), benchmarkAllocationStrategy: '...' }.
+const makeEnv = () => ({ subnets: JSON.stringify({ 'us-east-1a': 'subnet-a', 'us-east-1b': 'subnet-b' }), iamFleetRole: 'role', instanceProfile: 'arn:profile', gQuota: 100, pQuota: 100, userdata_bucket: 'ud', useRegions: '["us-east-1"]' });
+
 const catalog = {
   families: {
     'NVIDIA A10G': { gpu: 'A10G', architecture: 'x86_64', instances: { 'g5.xlarge': { gpuCount: 1, vcpu: 4 }, 'g5.2xlarge': { gpuCount: 1, vcpu: 8 } } },
@@ -63,7 +68,7 @@ function makeDeps(over = {}) {
       spotPriceFor: async () => 0.5, // $/hr; x 0.75h = $0.375 per type
       readUserdata: () => 'type={{INSTANCE_TYPE}} prefix={{S3_PREFIX}} region={{REGION}} bucket={{BUCKET}}',
       readSetting: async () => null,
-      env: { subnets: JSON.stringify({ 'us-east-1a': 'subnet-a', 'us-east-1b': 'subnet-b' }), iamFleetRole: 'role', instanceProfile: 'arn:profile', gQuota: 100, pQuota: 100, userdata_bucket: 'ud', useRegions: '["us-east-1"]' },
+      env: makeEnv(),
       now: () => 1000000,
       newRunId: () => 'run1',
       ...over,
@@ -605,4 +610,39 @@ test('POST /benchmark (no /stop) still launches', async () => {
   const body = JSON.parse(res.body);
   assert.equal(body.runId, 'run1');
   assert.ok(body.summary, 'a plain POST /benchmark must still launch');
+});
+
+// --- Allocation strategy setting ---
+
+test('allocation strategy defaults to lowestPrice when env unset', async () => {
+  const m = makeDeps(); // makeEnv() has no benchmarkAllocationStrategy
+  await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
+  assert.equal(m.fleets[0].SpotFleetRequestConfig.AllocationStrategy, 'lowestPrice');
+});
+
+test('allocation strategy passes through a valid configured value on every fleet', async () => {
+  const m = makeDeps({ env: { ...makeEnv(), benchmarkAllocationStrategy: 'price-capacity-optimized' } });
+  await handler(ev({ types: ['g5.xlarge', 'g5.2xlarge'], region: 'us-east-1' }), m.deps);
+  assert.ok(m.fleets.length >= 2, 'multi-type launch issues a fleet per type');
+  for (const f of m.fleets) {
+    assert.equal(f.SpotFleetRequestConfig.AllocationStrategy, 'price-capacity-optimized');
+  }
+});
+
+test('capacity-optimized is accepted', async () => {
+  const m = makeDeps({ env: { ...makeEnv(), benchmarkAllocationStrategy: 'capacity-optimized' } });
+  await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
+  assert.equal(m.fleets[0].SpotFleetRequestConfig.AllocationStrategy, 'capacity-optimized');
+});
+
+test('invalid allocation strategy falls back to lowestPrice', async () => {
+  const m = makeDeps({ env: { ...makeEnv(), benchmarkAllocationStrategy: 'cheapest' } });
+  await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
+  assert.equal(m.fleets[0].SpotFleetRequestConfig.AllocationStrategy, 'lowestPrice');
+});
+
+test('wrong-case value is invalid and falls back (exact-match allowlist)', async () => {
+  const m = makeDeps({ env: { ...makeEnv(), benchmarkAllocationStrategy: 'lowest-price' } });
+  await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
+  assert.equal(m.fleets[0].SpotFleetRequestConfig.AllocationStrategy, 'lowestPrice');
 });

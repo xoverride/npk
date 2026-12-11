@@ -38,6 +38,18 @@ const DEFAULT_MAX_SPOT_PRICE = '50.00';
 const BID_MULTIPLIER = 2;
 const BID_FLOOR = '0.05'; // never bid below this (tiny-price types / thin history)
 const LOG_PREFIX = 'benchmarks/';
+// Operator-selectable Spot Fleet allocation strategy (env benchmarkAllocationStrategy).
+// Exact legacy Spot Fleet casing (camelCase lowestPrice, NOT the EC2-Fleet lowest-price).
+// Default preserves current behavior; an unknown value falls back + warns, never reaching
+// requestSpotFleet. See docs/superpowers/specs/2026-12-11-spot-allocation-strategy-setting-design.md.
+const ALLOCATION_STRATEGIES = new Set(['lowestPrice', 'price-capacity-optimized', 'capacity-optimized']);
+const DEFAULT_ALLOCATION_STRATEGY = 'lowestPrice';
+function allocationStrategy(env) {
+  const v = env && env.benchmarkAllocationStrategy;
+  if (ALLOCATION_STRATEGIES.has(v)) return v;
+  if (v) console.warn(`benchmark_launcher: unknown allocation strategy "${v}"; using ${DEFAULT_ALLOCATION_STRATEGY}`);
+  return DEFAULT_ALLOCATION_STRATEGY;
+}
 
 function respond(env, event, statusCode, body) {
   const headers = { 'Content-Type': 'application/json' };
@@ -398,12 +410,14 @@ async function handler(event, deps = {}) {
   // and results arriving early can find the run. Any throw below marks it 'failed'.
   await d.store.putRunStatus(runId, record);
   const fleetIds = [];
+  // Resolve once: identical for every fleet in this launch.
+  const strategy = allocationStrategy(env);
   try {
     for (const { type, region: fleetRegion, ec2, launchSpecifications, bid, fleetSeconds } of plans) {
       try {
         const res = await ec2.requestSpotFleet({
           SpotFleetRequestConfig: {
-            AllocationStrategy: 'lowestPrice',
+            AllocationStrategy: strategy,
             IamFleetRole: env.iamFleetRole,
             InstanceInterruptionBehavior: 'terminate',
             LaunchSpecifications: launchSpecifications,
