@@ -3130,11 +3130,20 @@ angular
     $scope.confirmBenchmark = function() {
       $scope.benchmarkError = null;
       $scope.benchmarkLaunchSummary = null;
-      if ($scope.selectedBenchmarkTypes().length === 0) {
+      var selected = $scope.selectedBenchmarkTypes();
+      if (selected.length === 0) {
         $scope.benchmarkError = 'Select at least one instance type to benchmark.';
         $scope.benchmarkConfirming = false;
         return;
       }
+      // Advisory: score the FULL selection as ONE configuration (the fleet we're about to
+      // request). AWS's blended score for that set is exactly the launch-capacity signal.
+      // null while loading / on failure → no warning (no false alarms). Never blocks.
+      $scope.benchmarkSelectionScore = null;
+      pricingSvc.getSpotScore(selected).then(function(s) {
+        $scope.benchmarkSelectionScore = s;
+        $scope.$applyAsync();
+      });
       $scope.benchmarkConfirming = true;
     };
 
@@ -3339,15 +3348,10 @@ angular
       $scope.benchmarkTypes.forEach(scoreBenchmarkType);
       $scope.$applyAsync();
     };
-    // Selected types whose spot placement score is low (<=3). Drives an advisory
-    // warning in the launch-confirm; it NEVER blocks the launch. A type with an
-    // unknown score (null) is not warned on (no false alarms when scores are absent).
-    $scope.benchmarkLowScoreTypes = function() {
-      return $scope.benchmarkTypes.filter(function(t) {
-        var s = $scope.spotScoreFor(t.type);
-        return t.checked && s !== null && s <= 3;
-      }).map(function(t) { return { type: t.type, score: $scope.spotScoreFor(t.type) }; });
-    };
+    // Blended spot placement score for the full selected set, scored in confirmBenchmark
+    // (one config). null = loading/unknown → no warning. The launch-confirm shows an
+    // advisory warning when it is low (<=3); it NEVER blocks the launch.
+    $scope.benchmarkSelectionScore = null;
 
     var cognitoReady = $scope.$parent.cognitoSvc && $scope.$parent.cognitoSvc.onReady;
     if (cognitoReady && typeof cognitoReady.then === 'function') {
