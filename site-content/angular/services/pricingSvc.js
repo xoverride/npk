@@ -8,49 +8,40 @@ angular
 			catalogLoaded: false,
 			_catalogPromise: null,
 
-			// Region-wide spot placement scores { instanceType: 1..10 }, from GET
-			// /catalog/spot-scores. Advisory only: this fetch NEVER rejects — on any
-			// failure it leaves `scores` empty and resolves, so a missing score shows
-			// as "—" in the UI and never breaks a page.
-			scores: {},
-			scoresLoaded: false,
-			_scoresPromise: null,
+			// One blended spot placement score (1..10) for a SELECTION of instance types,
+			// from GET /catalog/spot-scores?types=a,b. AWS scores the request as one
+			// configuration and returns a single number — exactly the "will this fleet get
+			// capacity" signal. Advisory only: this NEVER rejects — any failure resolves to
+			// null, so the UI renders "—" and no page breaks. Cached in-memory per sorted
+			// type-key so re-selecting the same set makes no new request.
+			_scoreCache: {},
 
-			getSpotScores: function(force) {
+			getSpotScore: function(types) {
 				const svc = this;
-
-				if (!force && svc.scoresLoaded) {
-					return Promise.resolve({ scores: svc.scores });
-				}
-				if (!force && svc._scoresPromise) {
-					return svc._scoresPromise;
-				}
+				const list = (types || []).filter(Boolean);
+				if (!list.length) { return Promise.resolve(null); }
+				const key = list.slice().sort().join(',');
+				if (key in svc._scoreCache) { return Promise.resolve(svc._scoreCache[key]); }
 
 				const params = {
 					method: 'GET',
-					url: 'https://' + APIGATEWAY_URL + '/v1/catalog/spot-scores',
+					url: 'https://' + APIGATEWAY_URL + '/v1/catalog/spot-scores?types=' + encodeURIComponent(key),
 					headers: {},
 				};
 
-				const p = new Promise((resolve) => {
+				return new Promise((resolve) => {
 					$.ajax(cognitoSvc.signAPIRequest(params)).done((data) => {
 						if (typeof data !== 'object' || data === null) {
 							try { data = JSON.parse(data); } catch (e) { data = {}; }
 						}
-						svc.scores = (data && data.scores) || {};
-						svc.scoresLoaded = true;
-						resolve({ scores: svc.scores, region: data && data.region, fetchedAt: data && data.fetchedAt });
+						const score = (data && typeof data.score === 'number') ? data.score : null;
+						if (score !== null) { svc._scoreCache[key] = score; } // cache real scores only
+						resolve(score);
 					}).fail(() => {
-						// Advisory: never reject. Leave scores empty; the UI renders "—".
-						svc.scores = {};
-						resolve({ scores: {} });
+						// Advisory: never reject. Resolve null; the UI renders "—".
+						resolve(null);
 					});
 				});
-
-				svc._scoresPromise = p;
-				p.then(() => { svc._scoresPromise = null; }, () => { svc._scoresPromise = null; });
-
-				return p;
 			},
 
 			loadCatalog: function(force) {
