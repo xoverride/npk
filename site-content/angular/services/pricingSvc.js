@@ -8,6 +8,51 @@ angular
 			catalogLoaded: false,
 			_catalogPromise: null,
 
+			// Region-wide spot placement scores { instanceType: 1..10 }, from GET
+			// /catalog/spot-scores. Advisory only: this fetch NEVER rejects — on any
+			// failure it leaves `scores` empty and resolves, so a missing score shows
+			// as "—" in the UI and never breaks a page.
+			scores: {},
+			scoresLoaded: false,
+			_scoresPromise: null,
+
+			getSpotScores: function(force) {
+				const svc = this;
+
+				if (!force && svc.scoresLoaded) {
+					return Promise.resolve({ scores: svc.scores });
+				}
+				if (!force && svc._scoresPromise) {
+					return svc._scoresPromise;
+				}
+
+				const params = {
+					method: 'GET',
+					url: 'https://' + APIGATEWAY_URL + '/v1/catalog/spot-scores',
+					headers: {},
+				};
+
+				const p = new Promise((resolve) => {
+					$.ajax(cognitoSvc.signAPIRequest(params)).done((data) => {
+						if (typeof data !== 'object' || data === null) {
+							try { data = JSON.parse(data); } catch (e) { data = {}; }
+						}
+						svc.scores = (data && data.scores) || {};
+						svc.scoresLoaded = true;
+						resolve({ scores: svc.scores, region: data && data.region, fetchedAt: data && data.fetchedAt });
+					}).fail(() => {
+						// Advisory: never reject. Leave scores empty; the UI renders "—".
+						svc.scores = {};
+						resolve({ scores: {} });
+					});
+				});
+
+				svc._scoresPromise = p;
+				p.then(() => { svc._scoresPromise = null; }, () => { svc._scoresPromise = null; });
+
+				return p;
+			},
+
 			loadCatalog: function(force) {
 				const svc = this;
 
