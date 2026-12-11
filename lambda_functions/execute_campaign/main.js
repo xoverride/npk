@@ -586,9 +586,14 @@ exports.main = async function(event, context, callback) {
 
 		console.log(`Setting Duration to ${maxDuration} (Spot average $${spotPrice} with limit of $${variables.campaign_max_price})`);
 
+		// allocation_strategy.js is staged beside main.js at build (cp from catalog/), so the
+		// runtime path is './' (like catalog_core/catalog_store above). Operator-set
+		// campaignAllocationStrategy; defaults to lowestPrice.
+		const campaignStrategy = require('./allocation_strategy').allocationStrategy(variables, 'campaignAllocationStrategy');
+
 		spotFleetParams = {
 			SpotFleetRequestConfig: {
-				AllocationStrategy: "lowestPrice",
+				AllocationStrategy: campaignStrategy,
 				IamFleetRole: variables.iamFleetRole,
 				InstanceInterruptionBehavior: "terminate",
 				LaunchSpecifications: launchSpecifications,

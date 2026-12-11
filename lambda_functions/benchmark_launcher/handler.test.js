@@ -19,6 +19,8 @@ test('decodeSettingValue: numeric list {L:[{N}]} decodes to comma string, and dr
 const { validateInstanceAndRegion } = require('../create_campaign/validate');
 // fleet_reconciler is staged beside main.js at build; in tests, import from its real source.
 const { makeFleetReconciler } = require('../catalog/fleet_reconciler');
+// allocation_strategy is staged beside main.js at build; in tests, import from real source.
+const { allocationStrategy } = require('../catalog/allocation_strategy');
 
 // Base launcher env. Returned as a FRESH object each call (makeEnv) so the handler's
 // writes to env (e.g. launch bookkeeping) never leak across tests via a shared reference.
@@ -65,6 +67,7 @@ function makeDeps(over = {}) {
       amiNameFor: (arch) => 'ami-name-' + arch,
       ec2Factory: () => ec2,
       fleetReconciler: makeFleetReconciler(() => ec2),
+      allocationStrategy,
       spotPriceFor: async () => 0.5, // $/hr; x 0.75h = $0.375 per type
       readUserdata: () => 'type={{INSTANCE_TYPE}} prefix={{S3_PREFIX}} region={{REGION}} bucket={{BUCKET}}',
       readSetting: async () => null,

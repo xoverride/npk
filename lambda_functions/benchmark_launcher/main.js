@@ -70,6 +70,9 @@ function resolveDeps(deps) {
     // lazily (like catalog_store/validate above) so tests that inject deps don't need the
     // staged copy present from source.
     fleetReconciler: deps.fleetReconciler || require('./fleet_reconciler').makeFleetReconciler(ec2Factory),
+    // Allocation-strategy resolver, staged beside main.js at build (cp from catalog/); lazy
+    // require so injected-deps tests don't need the staged copy present from source.
+    allocationStrategy: deps.allocationStrategy || require('./allocation_strategy').allocationStrategy,
     // Reads the rendered templates/benchmark_userdata.tpl (shipped as benchmark_userdata.sh).
     readUserdata: deps.readUserdata || (() => fs.readFileSync(__dirname + '/benchmark_userdata.sh', 'utf-8')),
     // (ec2, type) -> $/hr. The backend's OWN price; never taken from the client.
@@ -401,9 +404,7 @@ async function handler(event, deps = {}) {
   await d.store.putRunStatus(runId, record);
   const fleetIds = [];
   // Resolve once: identical for every fleet in this launch.
-  // Lazy require: allocation_strategy.js is staged beside main.js at build (absent in tests,
-  // where the require resolves to the real source at ../catalog/allocation_strategy).
-  const strategy = require('../catalog/allocation_strategy').allocationStrategy(env, 'benchmarkAllocationStrategy');
+  const strategy = d.allocationStrategy(env, 'benchmarkAllocationStrategy');
   try {
     for (const { type, region: fleetRegion, ec2, launchSpecifications, bid, fleetSeconds } of plans) {
       try {
