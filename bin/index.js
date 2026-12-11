@@ -44,7 +44,9 @@ async function deploy(skipInit, autoApprove) {
 		'sAMLMetadataFile',
 		'sAMLMetadataUrl',
 		'primaryRegion',
-		'useRegions'
+		'useRegions',
+		'benchmarkAllocationStrategy',
+		'campaignAllocationStrategy'
 	];
 
 	const badSettings = Object.keys(settings)
