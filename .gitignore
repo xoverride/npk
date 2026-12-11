@@ -20,6 +20,7 @@ lambda_functions/proxy_api_handler/userdata.sh
 lambda_functions/execute_campaign/userdata.sh
 lambda_functions/execute_campaign/catalog_core.js
 lambda_functions/execute_campaign/catalog_store.js
+lambda_functions/execute_campaign/allocation_strategy.js
 lambda_functions/create_campaign/catalog.js
 lambda_functions/create_campaign/catalog_core.js
 lambda_functions/create_campaign/catalog_store.js
@@ -27,6 +28,8 @@ lambda_functions/create_campaign/benchmark_config.js
 lambda_functions/benchmark_launcher/catalog.js
 lambda_functions/benchmark_launcher/catalog_core.js
 lambda_functions/benchmark_launcher/catalog_store.js
+lambda_functions/benchmark_launcher/fleet_reconciler.js
+lambda_functions/benchmark_launcher/allocation_strategy.js
 lambda_functions/benchmark_launcher/validate.js
 lambda_functions/benchmark_launcher/benchmark_userdata.sh
 lambda_functions/benchmark_parser/catalog_core.js

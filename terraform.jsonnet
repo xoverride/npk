@@ -990,6 +990,10 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 			variables: {
 				www_dns_names: std.toString(settings.wwwEndpoint),
 				campaign_max_price: "${var.campaign_max_price}",
+				// Spot Fleet allocation strategy for campaign fleets; operator-set in
+				// npk-settings.json, independent of benchmarkAllocationStrategy. Default
+				// "lowestPrice" preserves current behavior; launcher validates against an allowlist.
+				campaignAllocationStrategy: benchmarkSetting("campaignAllocationStrategy", "lowestPrice"),
 				quotas: std.strReplace(std.manifestJsonEx(settings.quotas, ""), "\n", ""),
 				userdata_bucket: "${aws_s3_bucket.user_data.id}",
 				instanceProfile: "${aws_iam_instance_profile.npk_node.arn}",
@@ -1521,7 +1525,7 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 					},
 					provisioner: [{
 						"local-exec": {
-							command: "cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/execute_campaign/\"" % { p: sonnetry.path() }
+							command: "cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/catalog/allocation_strategy.js\" \"%(p)s/lambda_functions/execute_campaign/\"" % { p: sonnetry.path() }
 						}
 					}]
 				},
@@ -1542,7 +1546,7 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 					},
 					provisioner: [{
 						"local-exec": {
-							command: "cp \"%(p)s/lambda_functions/catalog/main.js\" \"%(p)s/lambda_functions/benchmark_launcher/catalog.js\" && cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/catalog/fleet_reconciler.js\" \"%(p)s/lambda_functions/create_campaign/validate.js\" \"%(p)s/lambda_functions/benchmark_launcher/\"" % { p: sonnetry.path() }
+							command: "cp \"%(p)s/lambda_functions/catalog/main.js\" \"%(p)s/lambda_functions/benchmark_launcher/catalog.js\" && cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/catalog/fleet_reconciler.js\" \"%(p)s/lambda_functions/catalog/allocation_strategy.js\" \"%(p)s/lambda_functions/create_campaign/validate.js\" \"%(p)s/lambda_functions/benchmark_launcher/\"" % { p: sonnetry.path() }
 						}
 					}]
 				},
