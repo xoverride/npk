@@ -10,6 +10,7 @@ const SPEEDVER_PREFIX = 'speedver:';
 const MISS_PREFIX = 'benchmark-miss:';
 const RUN_PREFIX = 'benchrun:';
 const ACTIVE_PK = 'benchrun:active';
+const SPOT_SCORE_PREFIX = 'spot-scores:';
 const TERMINAL_STATES = new Set(['results-in', 'failed', 'stale', 'stopped']);
 
 const hasData = (m) => m && typeof m === 'object' && Object.keys(m).length > 0;
@@ -69,6 +70,18 @@ function createStore(getClient) {
     async putSpeeds(instanceType, speeds) {
       await putValue(getClient, SPEEDS_PREFIX + instanceType, speeds);
       return speeds;
+    },
+
+    // Spot placement score cache: pk = "spot-scores:<key>" where key encodes the
+    // scored configuration (sorted types | capacity | region). Value is a small
+    // { score, cachedAt } object. TTL freshness is enforced by the caller, not here.
+    async getSpotScoreCache(key) {
+      return getValue(getClient, SPOT_SCORE_PREFIX + key);
+    },
+
+    async putSpotScoreCache(key, value) {
+      await putValue(getClient, SPOT_SCORE_PREFIX + key, value);
+      return value;
     },
 
     // Immutable, dated benchmark versions + a never-regress current pointer.

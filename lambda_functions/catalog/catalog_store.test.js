@@ -228,6 +228,23 @@ test('terminal write for a non-active run does not clear another run pointer', a
   assert.deepEqual(JSON.parse(d.items['benchrun:active'].value.S), { runId: 'r2' });
 });
 
+// --- spot-score cache (revision) ----------------------------------------------------
+test('putSpotScoreCache then getSpotScoreCache round-trips under the keyed pk', async () => {
+  process.env.catalogTable = 'tbl';
+  const d = fakeDynamoMulti();
+  const store = createStore(() => d);
+  const key = 'g5.xlarge,g6f.large|1|us-east-1';
+  await store.putSpotScoreCache(key, { score: 7, cachedAt: 1000 });
+  assert.ok(d.items['spot-scores:' + key], 'stored under the spot-scores: prefix');
+  assert.deepEqual(await store.getSpotScoreCache(key), { score: 7, cachedAt: 1000 });
+});
+
+test('getSpotScoreCache returns null for an unknown key', async () => {
+  process.env.catalogTable = 'tbl';
+  const store = createStore(() => fakeDynamoMulti());
+  assert.equal(await store.getSpotScoreCache('nope|1|us-east-1'), null);
+});
+
 const FLEET_IDS = [{ type: 'g5.xlarge', region: 'us-east-1', fleetId: 'sfr-1' }];
 
 test('getActiveRun with no reconciler returns the active record unchanged (no fleets)', async () => {
