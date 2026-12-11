@@ -108,7 +108,29 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 							}
 						}
   					}
-  				}
+  				},
+  				children: [{
+  					// Region-wide spot placement scores for the catalog's types. Reachable by
+  					// both admin and normal users (same as /catalog) so the campaign page can use it.
+  					pathPart: "spot-scores",
+  					methods: {
+  						GET: {
+  							lambdaIntegration: "catalog",
+  							parameters: {
+  								authorization: "AWS_IAM"
+  							}
+  						},
+  						OPTIONS: {
+  							optionsIntegration: true,
+  							parameters: {
+		  						authorization: "NONE",
+		  						request_parameters: {
+									"method.request.path.proxy": true
+								}
+							}
+  						}
+  					}
+  				}]
   			}, {
   				// Admin-tier (IAM grant is on cognito_admins only): launching spends money.
   				// One lambda serves both routes; the handler dispatches GET to statusHandler.
@@ -619,7 +641,9 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 			sid: "ec2",
 			actions: [
 				"ec2:DescribeInstanceTypes",
-				"ec2:DescribeInstanceTypeOfferings"
+				"ec2:DescribeInstanceTypeOfferings",
+				// Region-wide spot placement scores for GET /catalog/spot-scores.
+				"ec2:GetSpotPlacementScores"
 			],
 			resources: ["*"]
 		},{

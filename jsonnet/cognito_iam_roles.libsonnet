@@ -289,7 +289,11 @@
 						"execute-api:Invoke"
 					],
 					resources: [
-						"${aws_api_gateway_deployment.%s.execution_arn}*/catalog" % apiName
+						"${aws_api_gateway_deployment.%s.execution_arn}*/catalog" % apiName,
+						// Spot placement scores (advisory capacity signal); same public-ish,
+						// non-account data classification as /catalog, so every authenticated
+						// user may read it. The campaign page (normal user) depends on this.
+						"${aws_api_gateway_deployment.%s.execution_arn}*/catalog/spot-scores" % apiName
 					]
 				}]
 			}
