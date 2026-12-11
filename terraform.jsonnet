@@ -688,6 +688,10 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 				// Server-side ceiling: a client-supplied totalCap is clamped to this.
 				benchmarkMaxTotalCap: std.toString(benchmarkSetting("benchmarkMaxTotalCap", "100")),
 				benchmarkTypicalRunMinutes: std.toString(benchmarkSetting("benchmarkTypicalRunMinutes", "45")),
+				// Spot Fleet allocation strategy; operator-set in npk-settings.json. Default
+				// "lowestPrice" preserves current behavior. The launcher validates against an
+				// allowlist (lowestPrice | price-capacity-optimized | capacity-optimized).
+				benchmarkAllocationStrategy: benchmarkSetting("benchmarkAllocationStrategy", "lowestPrice"),
 				userdata_bucket: "${aws_s3_bucket.user_data.id}",
 				// The launcher ONLY launches benchmark instances, so it passes the dedicated
 				// benchmark profile (IAM-isolated from campaign data). Campaign launches
