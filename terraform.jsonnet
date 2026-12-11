@@ -810,6 +810,17 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 			resources: [
 				"${aws_dynamodb_table.gpu_catalog.arn}"
 			]
+		},{
+			// Fleet-health gate: getActiveRun(reconcile) describes the run's spot fleets
+			// to decide whether an empty parse means "still running" (no-op) or "done with
+			// no output" (failed). Describe is account-wide; mirrors the launcher grant.
+			sid: "ec2DescribeFleets",
+			actions: [
+				"ec2:DescribeSpotFleetRequests"
+			],
+			resources: [
+				"*"
+			]
 		}]
 	}),
 	'lambda-benchmark_parser-permission.tf.json': {
@@ -1538,7 +1549,7 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 					},
 					provisioner: [{
 						"local-exec": {
-							command: "cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/benchmark_parser/\"" % { p: sonnetry.path() }
+							command: "cp \"%(p)s/lambda_functions/catalog/catalog_core.js\" \"%(p)s/lambda_functions/catalog/catalog_store.js\" \"%(p)s/lambda_functions/catalog/fleet_reconciler.js\" \"%(p)s/lambda_functions/benchmark_parser/\"" % { p: sonnetry.path() }
 						}
 					}]
 				}

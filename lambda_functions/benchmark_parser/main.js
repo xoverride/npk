@@ -10,6 +10,24 @@ const MASK_FILE = 'benchmark-results.txt';
 const WORDLIST_FILE = 'wordlist-benchmark-results.txt';
 const MAX_RATIO = 10; // ~1 order of magnitude either side of the static reference
 
+// ./fleet_reconciler is staged beside this file at build (cp from catalog/); require it
+// lazily so tests that import ./main (and inject store + fleetReconciler) don't need the
+// staged copy present from source — mirrors defaultStore()/defaultS3().
+function defaultFleetReconciler(ec2Factory) {
+  const factory = ec2Factory || ((region) => new (require('aws-sdk').EC2)({ region }));
+  return require('./fleet_reconciler').makeFleetReconciler(factory);
+}
+
+// Is a run winding down with no usable output? True only when it has fleets AND every one
+// is in a terminal state. A run with no fleets detail (reconcile failed open) or any
+// still-active fleet is NOT winding down → the parser treats empty speeds as "still
+// running" (no-op). `terminalStates` defaults to the shared set from ./fleet_reconciler.
+function allFleetsTerminal(run, terminalStates) {
+  const terminal = terminalStates || require('./fleet_reconciler').TERMINAL_FLEET_STATES;
+  return !!(run && Array.isArray(run.fleets) && run.fleets.length &&
+    run.fleets.every((f) => f && terminal.has(f.state)));
+}
+
 function defaultS3() {
   const aws = require('aws-sdk');
   return new aws.S3();
@@ -86,10 +104,16 @@ async function processRecord(record, deps) {
   const parse = deps.parseBenchmark || parseBenchmark;
   const staticReference = deps.staticReference || defaultStaticReference;
   const now = deps.now || (() => Math.floor(Date.now() / 1000));
+  // Reconciler lets getActiveRun check live spot-fleet state: null when all fleets are
+  // terminal (it marks the run stale), else the run with per-fleet `fleets` folded on.
+  // Default is built from ./fleet_reconciler (staged beside this file at build); tests
+  // inject `fleetReconciler` so they never load the staged-at-build copy — mirrors how
+  // every test injects `store` so defaultStore()'s require never fires.
+  const fleetReconciler = deps.fleetReconciler || defaultFleetReconciler(deps.ec2Factory);
 
   let run = null;
   try {
-    run = await store.getActiveRun();
+    run = await store.getActiveRun(fleetReconciler);
   } catch (e) {
     console.error('benchmark_parser: getActiveRun failed', e && e.message);
   }
@@ -134,8 +158,18 @@ async function processRecord(record, deps) {
     const wordlist = sanityCheck(result.wordlist, ref && ref.wordlist);
 
     if (Object.keys(mask).length === 0 && Object.keys(wordlist).length === 0) {
-      console.error(`benchmark_parser: no sane speeds for ${instanceType}; nothing written`);
-      await advance(store, run, 'failed', { error: `no sane speeds for ${instanceType}` });
+      // Fleet-health gate: an empty parse is the EXPECTED state of a partial file mid-run
+      // (a mode header written, its Speed line not yet). Only conclude 'failed' once the run
+      // is genuinely done — every fleet terminal. While any fleet is still active (even a
+      // capacity-starved one retrying), or the fleet state is unknown (reconcile failed open
+      // → no `fleets` on the record), or getActiveRun already marked it stale (run === null),
+      // this is a quiet no-op; the next per-minute upload re-parses.
+      if (allFleetsTerminal(run, deps.terminalFleetStates)) {
+        console.error(`benchmark_parser: no sane speeds for ${instanceType}; fleets terminal, marking failed`);
+        await advance(store, run, 'failed', { error: `no sane speeds for ${instanceType}` });
+      } else {
+        console.log(`benchmark_parser: no sane speeds yet for ${instanceType}; fleet still active (or state unknown), no-op`);
+      }
       return;
     }
 
