@@ -29,7 +29,6 @@
                     <input type="checkbox" ng-model="t.checked" ng-change="onBenchmarkToggle(t)" ng-disabled="benchmarkBusy" style="transform: scale(1.4);" class="mr-2">
                     <b>{{ t.type }}</b>
                     <span class="badge badge-sm" ng-class="t.hasSpeeds ? 'badge-success' : 'badge-warning'">{{ t.hasSpeeds ? 'benchmarked' : 'no speeds' }}</span>
-                    <span ng-if="t.checked" class="badge badge-sm" ng-class="spotScoreClass(t.type)" title="AWS spot placement score (1-10) for this type; higher = more likely to get capacity">spot {{ spotScoreFor(t.type) === null ? '…' : spotScoreFor(t.type) }}</span>
                   </label>
                   <div ng-if="t.checked" class="mt-1">
                     <small ng-if="t.region">{{ t.region }}<span ng-if="t.pricePerHr"> &middot; ${{ t.pricePerHr }}/hr</span></small>

@@ -2974,10 +2974,10 @@ angular
       });
     }
 
-    $scope.onBenchmarkToggle = function(t) { ensureBenchmarkPrice(t); scoreBenchmarkType(t); };
+    $scope.onBenchmarkToggle = function(t) { ensureBenchmarkPrice(t); };
 
     $scope.selectAllBenchmarks = function() {
-      $scope.benchmarkTypes.forEach(function(t) { t.checked = true; ensureBenchmarkPrice(t); scoreBenchmarkType(t); });
+      $scope.benchmarkTypes.forEach(function(t) { t.checked = true; ensureBenchmarkPrice(t); });
     };
 
     $scope.unselectAllBenchmarks = function() {
@@ -2985,7 +2985,7 @@ angular
     };
 
     $scope.resetBenchmarkSelection = function() {
-      $scope.benchmarkTypes.forEach(function(t) { t.checked = !t.hasSpeeds; ensureBenchmarkPrice(t); scoreBenchmarkType(t); });
+      $scope.benchmarkTypes.forEach(function(t) { t.checked = !t.hasSpeeds; ensureBenchmarkPrice(t); });
     };
 
     // Re-price a type for the region actually chosen (pricePerHr must match t.region).
@@ -3318,36 +3318,14 @@ angular
       });
     }
 
-    // Spot placement score (1..10) per checked type, scored lazily on check (see
-    // scoreBenchmarkType), cached per selection. null = unknown/unchecked → badge "—".
-    $scope.spotScores = {};
-    $scope.spotScoreFor = function(type) {
-      var s = $scope.spotScores[type];
-      return (typeof s === 'number') ? s : null;
-    };
-    // Badge color class by score band; neutral when unknown.
-    $scope.spotScoreClass = function(type) {
-      var s = $scope.spotScoreFor(type);
-      if (s === null) { return 'badge-secondary'; }
-      if (s <= 3) { return 'badge-danger'; }
-      if (s <= 6) { return 'badge-warning'; }
-      return 'badge-success';
-    };
-    // Lazily score one checked type (one config), cached per selection; advisory, never
-    // rejects. Called when a type is checked.
-    function scoreBenchmarkType(t) {
-      if (!t || !t.checked || !t.type) { return; }
-      pricingSvc.getSpotScore([t.type]).then(function(s) {
-        $scope.spotScores[t.type] = s;
-        $scope.$applyAsync();
-      });
-    }
-    // Manual refresh: clear scored map so checked types re-score on next check.
-    $scope.refreshSpotScores = function() {
-      $scope.spotScores = {};
-      $scope.benchmarkTypes.forEach(scoreBenchmarkType);
-      $scope.$applyAsync();
-    };
+    // NOTE: the benchmark page has NO per-type capacity badge. AWS scores a request
+    // CONFIGURATION (a set of types), and limits new configurations to ~10 per 24h
+    // (MaxConfigLimitExceeded, non-increasable). The benchmark list is the full ~66-type
+    // catalog, so scoring per type — especially via Select-all/Reset — would mint dozens
+    // of configurations in one action and exhaust the 24h budget. The capacity signal for
+    // benchmark launches is the one-config score of the FULL selection, computed in
+    // confirmBenchmark and surfaced as the launch-confirm warning below.
+
     // Blended spot placement score for the full selected set, scored in confirmBenchmark
     // (one config). null = loading/unknown → no warning. The launch-confirm shows an
     // advisory warning when it is low (<=3); it NEVER blocks the launch.
