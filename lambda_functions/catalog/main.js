@@ -132,19 +132,70 @@ function corsHeaders(event) {
   return headers;
 }
 
+// AWS caps the InstanceTypes list per getSpotPlacementScores call; chunk to stay under it.
+const SPOT_SCORE_BATCH = 100;
+
+// Region-wide spot placement scores (1..10) for the given instance types. Fails SOFT:
+// any EC2 error resolves to empty scores with an `error` string — scores are advisory
+// and must never break the catalog or a launch page. A type AWS returns no score for is
+// simply absent from the map (the UI renders it as "—", never 0/NaN).
+async function getSpotScores({ ec2Factory, region, instanceTypes }) {
+  const fetchedAt = Math.floor(Date.now() / 1000);
+  const scores = {};
+  try {
+    const types = Array.from(new Set(instanceTypes || []));
+    for (let i = 0; i < types.length; i += SPOT_SCORE_BATCH) {
+      const chunk = types.slice(i, i + SPOT_SCORE_BATCH);
+      const res = await ec2Factory(region)
+        .getSpotPlacementScores({ InstanceTypes: chunk, TargetCapacity: 1, RegionNames: [region] })
+        .promise();
+      // Response carries region-level scores; map each scored entry back to its type.
+      // When AWS returns one score per requested type (InstanceType present) use it;
+      // otherwise apply the region score to the types in this chunk that AWS scored.
+      for (const s of (res && res.SpotPlacementScores) || []) {
+        if (s.InstanceType) scores[s.InstanceType] = s.Score;
+      }
+      // Fallback: region-level entries without InstanceType apply to the whole chunk.
+      const regionEntries = ((res && res.SpotPlacementScores) || []).filter((s) => !s.InstanceType);
+      if (regionEntries.length) {
+        const score = regionEntries[0].Score;
+        for (const t of chunk) if (!(t in scores)) scores[t] = score;
+      }
+    }
+    return { region, fetchedAt, scores };
+  } catch (e) {
+    console.error('catalog: getSpotPlacementScores failed', e && e.message);
+    return { region, fetchedAt, scores: {}, error: String(e && e.message) };
+  }
+}
+
 async function handler(event, deps = {}) {
   const headers = corsHeaders(event);
   try {
     const qs = (event && event.queryStringParameters) || {};
     const store = deps.store || defaultStore();
+    const regions = deps.regions || configuredRegions();
     const catalog = await refreshIfStale({
       force: qs.force === '1',
       ttlSeconds: Number(process.env.catalogTtl) || DEFAULT_TTL_SECONDS,
       forceCooldownSeconds: deps.forceCooldownSeconds,
       ec2Factory: deps.ec2Factory || defaultEc2Factory,
       store,
-      regions: deps.regions || configuredRegions(),
+      regions,
     });
+
+    // Spot-scores sub-route: region-wide placement scores for the catalog's types.
+    const path = String((event && (event.path || event.resource)) || '').replace(/\/+$/, '');
+    if (event && event.httpMethod === 'GET' && /\/spot-scores$/.test(path)) {
+      const instanceTypes = [];
+      for (const fam of Object.values((catalog && catalog.families) || {})) {
+        for (const t of Object.keys((fam && fam.instances) || {})) instanceTypes.push(t);
+      }
+      const scoreEc2Factory = deps.scoreEc2Factory || deps.ec2Factory || defaultEc2Factory;
+      const region = regions[0];
+      const result = await getSpotScores({ ec2Factory: scoreEc2Factory, region, instanceTypes });
+      return { statusCode: 200, headers, body: JSON.stringify(result) };
+    }
     let body = catalog;
     try {
       // NOTE: listSpeeds is a DynamoDB Scan; the catalog lambda IAM needs dynamodb:Scan.
@@ -162,4 +213,4 @@ async function handler(event, deps = {}) {
   }
 }
 
-module.exports = { refreshIfStale, handler };
+module.exports = { refreshIfStale, handler, getSpotScores };

@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { refreshIfStale, handler } = require('./main');
+const { refreshIfStale, handler, getSpotScores } = require('./main');
 
 const g5 = {
   InstanceType: 'g5.xlarge',
@@ -267,5 +267,82 @@ test('handler still returns 200 with the hardware catalog when listSpeeds throws
   const families = JSON.parse(res.body).families;
   assert.ok(Object.keys(families).length > 0);
   assert.ok(Object.values(families).every((f) => f.speeds === undefined));
+});
+
+// --- Task 1: spot placement scores ---------------------------------------------------
+
+// Fake EC2 whose getSpotPlacementScores returns one region-level score per call.
+// `scoreByType` lets a test return scores for only some requested types (others absent).
+function fakeScoreEc2(opts) {
+  const o = opts || {};
+  return () => (region) => ({
+    getSpotPlacementScores: (params) => ({
+      promise: async () => {
+        if (o.calls) o.calls.push({ region, types: params.InstanceTypes });
+        if (o.throws) throw new Error('throttled');
+        const types = params.InstanceTypes || [];
+        // Real AWS returns one entry per requested type, carrying InstanceType.
+        const SpotPlacementScores = types
+          .filter((t) => !o.scoreByType || o.scoreByType[t] !== undefined)
+          .map((t) => ({ InstanceType: t, Region: params.RegionNames[0], Score: o.scoreByType ? o.scoreByType[t] : 7 }));
+        return { SpotPlacementScores };
+      },
+    }),
+  });
+}
+
+test('getSpotScores maps requested types to region-wide scores', async () => {
+  const ec2Factory = fakeScoreEc2({ scoreByType: { 'g5.xlarge': 9, 'g6f.large': 1 } })();
+  const r = await getSpotScores({ ec2Factory, region: 'us-east-1', instanceTypes: ['g5.xlarge', 'g6f.large'] });
+  assert.equal(r.region, 'us-east-1');
+  assert.equal(typeof r.fetchedAt, 'number');
+  assert.equal(r.scores['g5.xlarge'], 9);
+  assert.equal(r.scores['g6f.large'], 1);
+  assert.equal(r.error, undefined);
+});
+
+test('getSpotScores on EC2 error returns 200-shape empty scores and never throws', async () => {
+  const ec2Factory = fakeScoreEc2({ throws: true })();
+  const r = await getSpotScores({ ec2Factory, region: 'us-east-1', instanceTypes: ['g5.xlarge'] });
+  assert.deepEqual(r.scores, {});
+  assert.equal(typeof r.error, 'string');
+  assert.equal(r.region, 'us-east-1');
+});
+
+test('getSpotScores leaves an unscored type absent (UI renders —, not 0/NaN)', async () => {
+  const ec2Factory = fakeScoreEc2({ scoreByType: { 'g5.xlarge': 8 } })(); // g6f.large unscored
+  const r = await getSpotScores({ ec2Factory, region: 'us-east-1', instanceTypes: ['g5.xlarge', 'g6f.large'] });
+  assert.equal(r.scores['g5.xlarge'], 8);
+  assert.ok(!('g6f.large' in r.scores), 'unscored type must be absent, not 0/NaN');
+});
+
+test('getSpotScores batches when types exceed the per-call cap', async () => {
+  const calls = [];
+  const ec2Factory = fakeScoreEc2({ calls })();
+  const many = Array.from({ length: 150 }, (_, i) => `t${i}.xlarge`);
+  const r = await getSpotScores({ ec2Factory, region: 'us-east-1', instanceTypes: many });
+  assert.ok(calls.length > 1, 'should split into multiple getSpotPlacementScores calls');
+  assert.equal(Object.keys(r.scores).length, 150, 'all types scored across batches');
+});
+
+test('handler GET /catalog/spot-scores returns the scores shape', async () => {
+  const store = fakeStore(null);
+  const res = await handler(
+    { path: '/v1/catalog/spot-scores', httpMethod: 'GET', queryStringParameters: null, headers: {} },
+    { store, ec2Factory: fakeEc2Factory([]), scoreEc2Factory: fakeScoreEc2({})(), regions }
+  );
+  assert.equal(res.statusCode, 200);
+  const body = JSON.parse(res.body);
+  assert.ok(body.scores, 'body has scores');
+  assert.equal(body.region, 'us-east-1');
+  // g5.xlarge comes from the catalog build fake; it should be scored.
+  assert.equal(body.scores['g5.xlarge'], 7);
+});
+
+test('handler GET /catalog (no /spot-scores) still returns the catalog', async () => {
+  const store = fakeStore(null);
+  const res = await handler({ path: '/v1/catalog', httpMethod: 'GET', queryStringParameters: null }, { store, ec2Factory: fakeEc2Factory([]), regions });
+  assert.equal(res.statusCode, 200);
+  assert.ok(Object.keys(JSON.parse(res.body).families).length > 0);
 });
 
