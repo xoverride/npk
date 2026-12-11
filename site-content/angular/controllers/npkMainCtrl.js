@@ -3317,6 +3317,15 @@ angular
     $scope.refreshSpotScores = function() {
       pricingSvc.getSpotScores(true).then(function() { $scope.$applyAsync(); });
     };
+    // Selected types whose spot placement score is low (<=3). Drives an advisory
+    // warning in the launch-confirm; it NEVER blocks the launch. A type with an
+    // unknown score (null) is not warned on (no false alarms when scores are absent).
+    $scope.benchmarkLowScoreTypes = function() {
+      return $scope.benchmarkTypes.filter(function(t) {
+        var s = $scope.spotScoreFor(t.type);
+        return t.checked && s !== null && s <= 3;
+      }).map(function(t) { return { type: t.type, score: $scope.spotScoreFor(t.type) }; });
+    };
 
     var cognitoReady = $scope.$parent.cognitoSvc && $scope.$parent.cognitoSvc.onReady;
     if (cognitoReady && typeof cognitoReady.then === 'function') {

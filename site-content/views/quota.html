@@ -91,6 +91,9 @@
               <small>
                 Each type launches one spot instance (TargetCapacity 1) billed at the current spot price until it finishes and self-terminates; the spot price is capped per fleet. Only one run may be active at a time.
               </small>
+              <div class="text-warning mt-1" ng-if="benchmarkLowScoreTypes().length">
+                <small>⚠ Low spot capacity for <span ng-repeat="w in benchmarkLowScoreTypes()">{{ w.type }} (score {{ w.score }})<span ng-if="!$last">, </span></span> — these may not launch. You can proceed anyway.</small>
+              </div>
               <div class="mt-2">
                 <button class="btn btn-danger mr-2" ng-click="launchBenchmark()" ng-disabled="benchmarkBusy">Confirm and launch</button>
                 <button class="btn btn-secondary" ng-click="cancelBenchmark()" ng-disabled="benchmarkBusy">Cancel</button>
