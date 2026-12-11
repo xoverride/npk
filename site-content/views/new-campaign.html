@@ -159,7 +159,7 @@
                         {{ pricingSvc.gpuSpeeds[selectedFamily.gpu][hashType] * families[selectedFamily.gpu].instances[instance.instanceType].gpuCount | toHs }}<br />
                         ${{ instance.price | number:2 }} /Hr<br />
                         Limit: {{ instance.limit }}<br />
-                        <span class="badge badge-sm" ng-class="spotScoreClass(instance.instanceType)" title="AWS spot placement score (1-10); higher = more likely to get capacity">spot {{ spotScoreFor(instance.instanceType) === null ? '—' : spotScoreFor(instance.instanceType) }}</span><br />
+                        <span ng-if="selectedInstance == instance" class="badge badge-sm" ng-class="spotScoreClass(instance.instanceType)" title="AWS spot placement score (1-10) for this instance; higher = more likely to get capacity">spot {{ spotScoreFor(instance.instanceType) === null ? '…' : spotScoreFor(instance.instanceType) }}</span><br />
                       </button>
                     </div>
                   </div>

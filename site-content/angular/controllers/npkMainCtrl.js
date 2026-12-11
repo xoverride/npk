@@ -756,6 +756,15 @@ angular
     $scope.selectInstance = function(instance) {
       $scope.selectedInstance = instance;
 
+      // Advisory: score ONLY the selected instance (one config), lazily. pricingSvc
+      // caches per selection, so re-selecting makes no new request. Never rejects.
+      if (instance && instance.instanceType) {
+        pricingSvc.getSpotScore([instance.instanceType]).then(function(s) {
+          $scope.spotScores[instance.instanceType] = s;
+          $scope.$applyAsync();
+        });
+      }
+
       $scope.updateTotalKeyspace();
       $scope.buildSliders();
     }
@@ -785,8 +794,6 @@ angular
       $scope.families = pricingSvc.families;
       // Catalog is now loaded: rebuild the speeds table so benchmarked speeds apply.
       pricingSvc.gpuSpeeds = pricingSvc.speedsTableFor($scope.attackType == 3 ? 'mask' : 'wordlist');
-      // Advisory spot placement scores; never rejects (see pricingSvc.getSpotScores).
-      pricingSvc.getSpotScores().then(function() { $scope.$applyAsync(); });
       $scope.$applyAsync();
 
       await Promise.all(Object.keys(pricingSvc.families).map(async (gpu) => {
@@ -827,10 +834,12 @@ angular
 
     $scope.catalogRefreshing = false;
 
-    // Region-wide spot placement score (1..10) for a type, or null when unknown; badge
-    // class by band. Advisory only — pricingSvc.scores is populated by getSpotScores.
+    // Spot placement score (1..10) for the SELECTED instance, scored lazily on select
+    // (see selectInstance) and cached per selection. null = unknown/unselected → badge
+    // shows "—". Advisory only; never blocks.
+    $scope.spotScores = {};
     $scope.spotScoreFor = function(type) {
-      var s = pricingSvc.scores && pricingSvc.scores[type];
+      var s = $scope.spotScores[type];
       return (typeof s === 'number') ? s : null;
     };
     $scope.spotScoreClass = function(type) {
@@ -852,7 +861,9 @@ angular
       try {
         await pricingSvc.loadCatalog(true);
         $scope.families = pricingSvc.families;
-        pricingSvc.getSpotScores(true);
+        // Scores are scored lazily on instance select; refresh clears the stale map so a
+        // re-select re-scores. (pricingSvc caches per selection across the session.)
+        $scope.spotScores = {};
       } catch (err) {
         console.error('Unable to refresh GPU catalog', err);
       }
@@ -2963,10 +2974,10 @@ angular
       });
     }
 
-    $scope.onBenchmarkToggle = function(t) { ensureBenchmarkPrice(t); };
+    $scope.onBenchmarkToggle = function(t) { ensureBenchmarkPrice(t); scoreBenchmarkType(t); };
 
     $scope.selectAllBenchmarks = function() {
-      $scope.benchmarkTypes.forEach(function(t) { t.checked = true; ensureBenchmarkPrice(t); });
+      $scope.benchmarkTypes.forEach(function(t) { t.checked = true; ensureBenchmarkPrice(t); scoreBenchmarkType(t); });
     };
 
     $scope.unselectAllBenchmarks = function() {
@@ -2974,7 +2985,7 @@ angular
     };
 
     $scope.resetBenchmarkSelection = function() {
-      $scope.benchmarkTypes.forEach(function(t) { t.checked = !t.hasSpeeds; ensureBenchmarkPrice(t); });
+      $scope.benchmarkTypes.forEach(function(t) { t.checked = !t.hasSpeeds; ensureBenchmarkPrice(t); scoreBenchmarkType(t); });
     };
 
     // Re-price a type for the region actually chosen (pricePerHr must match t.region).
@@ -3292,17 +3303,17 @@ angular
           $scope.refreshBenchmarkStatus(true);
           loadBenchmarkMisses();
         }
-        // Advisory spot placement scores; never rejects (see pricingSvc.getSpotScores).
-        pricingSvc.getSpotScores().then(function() { $scope.$applyAsync(); });
         $scope.$applyAsync();
       }).catch((err) => {
         console.error('Unable to load GPU catalog', err);
       });
     }
 
-    // Region-wide spot placement score (1..10) for a type, or null when unknown.
+    // Spot placement score (1..10) per checked type, scored lazily on check (see
+    // scoreBenchmarkType), cached per selection. null = unknown/unchecked → badge "—".
+    $scope.spotScores = {};
     $scope.spotScoreFor = function(type) {
-      var s = pricingSvc.scores && pricingSvc.scores[type];
+      var s = $scope.spotScores[type];
       return (typeof s === 'number') ? s : null;
     };
     // Badge color class by score band; neutral when unknown.
@@ -3313,9 +3324,20 @@ angular
       if (s <= 6) { return 'badge-warning'; }
       return 'badge-success';
     };
-    // Manual refresh of scores (wired to the benchmark Refresh action).
+    // Lazily score one checked type (one config), cached per selection; advisory, never
+    // rejects. Called when a type is checked.
+    function scoreBenchmarkType(t) {
+      if (!t || !t.checked || !t.type) { return; }
+      pricingSvc.getSpotScore([t.type]).then(function(s) {
+        $scope.spotScores[t.type] = s;
+        $scope.$applyAsync();
+      });
+    }
+    // Manual refresh: clear scored map so checked types re-score on next check.
     $scope.refreshSpotScores = function() {
-      pricingSvc.getSpotScores(true).then(function() { $scope.$applyAsync(); });
+      $scope.spotScores = {};
+      $scope.benchmarkTypes.forEach(scoreBenchmarkType);
+      $scope.$applyAsync();
     };
     // Selected types whose spot placement score is low (<=3). Drives an advisory
     // warning in the launch-confirm; it NEVER blocks the launch. A type with an
