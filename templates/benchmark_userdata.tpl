@@ -164,8 +164,20 @@ fi
 # potfiles/ so it does NOT match the parser's result-key regex (it would be a no-op trigger).
 cat > /root/flush.sh <<FLUSHEOF || true
 #!/bin/bash
+# Atomicity: the per-minute upload must never ship a results file ending mid-mode-chunk
+# (a "* Hash-Mode N" header written, its "Speed.#" line not yet). hashcat streams each
+# benchmark via "tee -a", so a cron tick mid-mode leaves a trailing header with no speed
+# line, which the parser reads as empty and (used to) treat as a terminal failure.
+# Fix: upload a copy trimmed to the LAST "Speed.#" line (= last COMPLETE mode) into a
+# .flush temp, leaving the live /potfiles file whole so the resume greps still read every
+# mode. Completed modes still reach the parser every minute (durability preserved); only
+# the incomplete trailing chunk is withheld until its speed line lands. If no "Speed.#"
+# line exists yet, the trimmed copy is empty (parser treats empty as "not ready", no-op).
 for f in benchmark-results.txt wordlist-benchmark-results.txt; do
-	[ -f "/potfiles/\$f" ] && $AWS_BIN --region $USERDATAREGION s3 cp "/potfiles/\$f" "s3://$USERDATA/$ManifestPath/\$f" || true
+	if [ -f "/potfiles/\$f" ]; then
+		awk 'match(\$0, /Speed\.#/){last=NR} {lines[NR]=\$0} END{for(i=1;i<=last;i++)print lines[i]}' "/potfiles/\$f" > "/potfiles/\$f.flush" 2>/dev/null || cp "/potfiles/\$f" "/potfiles/\$f.flush"
+		$AWS_BIN --region $USERDATAREGION s3 cp "/potfiles/\$f.flush" "s3://$USERDATA/$ManifestPath/\$f" || true
+	fi
 done
 $AWS_BIN --region $USERDATAREGION s3 cp "/potfiles/$INSTANCEID-output.log" "s3://$USERDATA/$ManifestPath/potfiles/$INSTANCEID-output.log" || true
 FLUSHEOF

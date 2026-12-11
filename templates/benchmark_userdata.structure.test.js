@@ -115,3 +115,41 @@ test('mask-only (wordlist skipped) self-reports needs-investigation', () => {
   assert.match(TPL, /WORDLIST_OK/, 'verdict must consider WORDLIST_OK');
   assert.match(TPL, /\bok\b/, 'expected an ok verdict value');
 });
+
+// --- Layer 1: whole-mode-chunk atomicity (parser race fix) ---------------
+// flush.sh must never upload a results file ending mid-mode-chunk (a header
+// written, its Speed.# line not yet). It trims the UPLOADED copy to the last
+// complete mode chunk, keyed on the last Speed.# line, via a temp file — the
+// live /potfiles file is left whole so the resume greps still read every mode.
+
+function flushBody() {
+  const start = TPL.indexOf('cat > /root/flush.sh');
+  assert.ok(start >= 0, 'flush.sh heredoc not found');
+  // The first FLUSHEOF is the opening delimiter on the `cat ... <<FLUSHEOF` line;
+  // the heredoc body ends at the SECOND (closing) FLUSHEOF.
+  const openEnd = TPL.indexOf('FLUSHEOF', start) + 'FLUSHEOF'.length;
+  const end = TPL.indexOf('FLUSHEOF', openEnd);
+  assert.ok(end > openEnd, 'flush.sh closing heredoc delimiter not found');
+  return TPL.slice(openEnd, end);
+}
+
+test('flush.sh trims each results file to the last complete mode chunk before upload', () => {
+  const body = flushBody();
+  // Trim is keyed on the Speed.# completion marker (last speed line = last complete mode).
+  // (The marker appears inside an awk regex in the template, so the dot may be escaped.)
+  assert.match(body, /Speed\\?\.#/, 'flush must key the trim on the Speed.# completion marker');
+  assert.match(body, /awk\b[^\n]*Speed/, 'flush must trim via awk keyed on the Speed marker');
+  // A trimmed temp copy is uploaded (….flush), not the live file verbatim.
+  assert.match(body, /\.flush\b/, 'flush must upload a trimmed temp copy (….flush), not the live file');
+  // Both result files are still handled.
+  assert.match(body, /benchmark-results\.txt/, 'mask results file still handled');
+  assert.match(body, /wordlist-benchmark-results\.txt/, 'wordlist results file still handled');
+});
+
+test('flush.sh never truncates the live /potfiles results file in place', () => {
+  const body = flushBody();
+  // The live results file is read (for the trim) but not overwritten/truncated in place;
+  // any redirect target that writes a results file must be the .flush temp, not the live one.
+  assert.doesNotMatch(body, /> *"\/potfiles\/\$f"(?!\.flush)/,
+    'must not overwrite the live /potfiles/$f in place (resume greps read it whole)');
+});
