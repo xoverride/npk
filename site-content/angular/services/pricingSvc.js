@@ -23,9 +23,15 @@ angular
 				const key = list.slice().sort().join(',');
 				if (key in svc._scoreCache) { return Promise.resolve(svc._scoreCache[key]); }
 
+				// Send the comma-joined types RAW (no encodeURIComponent). Instance types are
+				// URL-safe ([a-z0-9.-]) and the comma separator is fine unencoded. Pre-encoding
+				// the comma to %2C breaks the SigV4 signature: the aws-sign-web signer runs
+				// decodeURI() on the query value (which leaves %2C intact) then re-encodes it to
+				// %252C in the canonical request, while the browser sends %2C — the mismatch is
+				// rejected by API Gateway with a 403 (surfacing in the browser as a CORS error).
 				const params = {
 					method: 'GET',
-					url: 'https://' + APIGATEWAY_URL + '/v1/catalog/spot-scores?types=' + encodeURIComponent(key),
+					url: 'https://' + APIGATEWAY_URL + '/v1/catalog/spot-scores?types=' + key,
 					headers: {},
 				};
 
