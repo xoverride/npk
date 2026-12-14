@@ -3136,15 +3136,45 @@ angular
         $scope.benchmarkConfirming = false;
         return;
       }
-      // Advisory: score the FULL selection as ONE configuration (the fleet we're about to
-      // request). AWS's blended score for that set is exactly the launch-capacity signal.
-      // null while loading / on failure → no warning (no false alarms). Never blocks.
-      $scope.benchmarkSelectionScore = null;
-      pricingSvc.getSpotScore(selected).then(function(s) {
-        $scope.benchmarkSelectionScore = s;
-        $scope.$applyAsync();
-      });
+      // Advisory per-type capacity check: score EACH selected type across all enabled
+      // regions (one cheap config per type) and surface the ones that are low, naming the
+      // best region each could still land in. Gate "Confirm and launch" until the scores
+      // settle (or a 5s global timeout) so the warning is always visible before launch;
+      // never blocks — on failure/timeout the user can proceed. Cap the fan-out at 8 types
+      // to stay within AWS's ~10-config/24h limit deterministically.
+      var LOW_SCORE = 3;                 // score <= this is "low capacity"
+      var MAX_SCORED_TYPES = 8;          // deterministic cap on per-type scoring calls
+      var SCORE_GATE_MS = 5000;          // global timeout; enabling on timeout is safe (advisory)
+      var toScore = selected.slice(0, MAX_SCORED_TYPES);
+      $scope.benchmarkLowTypes = [];
+      $scope.benchmarkScoresLoading = true;
       $scope.benchmarkConfirming = true;
+
+      var settled = 0;
+      var done = false;
+      var finish = function() {
+        if (done) { return; }
+        done = true;
+        $scope.benchmarkScoresLoading = false;
+        $scope.$applyAsync();
+      };
+      // Global gate: enable Confirm when every type settles OR after SCORE_GATE_MS,
+      // whichever is first. A single hung score call never traps the user.
+      var gate = $timeout(finish, SCORE_GATE_MS);
+
+      toScore.forEach(function(type) {
+        pricingSvc.getSpotScore(type).then(function(r) {
+          // r = { best: { region, score } | null, scores: [...] }. A low best score is a
+          // warning; a null best (unknown) is NOT treated as low (no false alarms).
+          if (r && r.best && typeof r.best.score === 'number' && r.best.score <= LOW_SCORE) {
+            $scope.benchmarkLowTypes.push({ type: type, region: r.best.region, score: r.best.score });
+          }
+        }).then(function() {
+          settled++;
+          if (settled >= toScore.length) { $timeout.cancel(gate); finish(); }
+          else { $scope.$applyAsync(); }
+        });
+      });
     };
 
     $scope.cancelBenchmark = function() {
@@ -3326,10 +3356,12 @@ angular
     // benchmark launches is the one-config score of the FULL selection, computed in
     // confirmBenchmark and surfaced as the launch-confirm warning below.
 
-    // Blended spot placement score for the full selected set, scored in confirmBenchmark
-    // (one config). null = loading/unknown → no warning. The launch-confirm shows an
-    // advisory warning when it is low (<=3); it NEVER blocks the launch.
-    $scope.benchmarkSelectionScore = null;
+    // Per-type spot capacity state, populated in confirmBenchmark. benchmarkScoresLoading
+    // gates "Confirm and launch" until the per-type scores settle (or a 5s timeout);
+    // benchmarkLowTypes lists any low-scoring types with their best region. Advisory only —
+    // the warning NEVER blocks the launch.
+    $scope.benchmarkScoresLoading = false;
+    $scope.benchmarkLowTypes = [];
 
     var cognitoReady = $scope.$parent.cognitoSvc && $scope.$parent.cognitoSvc.onReady;
     if (cognitoReady && typeof cognitoReady.then === 'function') {
