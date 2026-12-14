@@ -398,3 +398,103 @@ test('handler GET /catalog (no /spot-scores) still returns the catalog', async (
   assert.ok(Object.keys(JSON.parse(res.body).families).length > 0);
 });
 
+// --- Task 1: per-type, multi-region scoring (best region) --------------------------
+// Fake EC2 modeling getSpotPlacementScores scored for ONE type across MANY regions:
+// AWS returns one { Region, Score } entry per RegionNames entry. `perRegion` maps a
+// region to its score; a region absent from the map (or mapped to null) is omitted,
+// modeling AWS returning no score for that region.
+function fakeScoreEc2Multi(opts) {
+  const o = opts || {};
+  return () => (region) => ({
+    getSpotPlacementScores: (params) => ({
+      promise: async () => {
+        if (o.calls) o.calls.push({ region, types: params.InstanceTypes, regionNames: params.RegionNames });
+        if (o.throws) throw new Error('throttled');
+        const perRegion = o.perRegion || {};
+        const scores = (params.RegionNames || [])
+          .map((r) => ({ Region: r, Score: perRegion[r] }))
+          .filter((e) => typeof e.Score === 'number');
+        return { SpotPlacementScores: scores };
+      },
+    }),
+  });
+}
+
+test('getSpotScores (per-type) scores ONE type across N regions in ONE call and returns best region', async () => {
+  const calls = [];
+  const store = fakeScoreStore();
+  const ec2Factory = fakeScoreEc2Multi({ calls, perRegion: { 'us-east-1': 3, 'us-west-2': 8, 'eu-central-1': 5 } })();
+  const r = await getSpotScores({
+    ec2Factory, regions: ['us-east-1', 'us-west-2', 'eu-central-1'], instanceType: 'g6e.xlarge', store, now: () => 1000,
+  });
+  assert.equal(r.instanceType, 'g6e.xlarge');
+  assert.equal(typeof r.fetchedAt, 'number');
+  assert.equal(calls.length, 1, 'exactly ONE call for one type across all regions (config-limit safe)');
+  assert.deepEqual(calls[0].types, ['g6e.xlarge'], 'single type in the call');
+  assert.equal(calls[0].regionNames.length, 3, 'all regions in the single call');
+  assert.equal(r.scores.length, 3);
+  assert.deepEqual(r.best, { region: 'us-west-2', score: 8 }, 'best = max-scoring region');
+  assert.equal(r.error, undefined);
+});
+
+test('getSpotScores (per-type) all-null result → best null, no throw', async () => {
+  const store = fakeScoreStore();
+  const ec2Factory = fakeScoreEc2Multi({ perRegion: {} })(); // AWS returned no scores
+  const r = await getSpotScores({ ec2Factory, regions: ['us-east-1', 'us-west-2'], instanceType: 'g6e.xlarge', store, now: () => 1000 });
+  assert.deepEqual(r.scores, []);
+  assert.equal(r.best, null);
+  assert.equal(store.putCalls.length, 0, 'an empty result is not cached');
+});
+
+test('getSpotScores (per-type) on EC2 error returns best null + error string, never throws, not cached', async () => {
+  const store = fakeScoreStore();
+  const ec2Factory = fakeScoreEc2Multi({ throws: true })();
+  const r = await getSpotScores({ ec2Factory, regions: ['us-east-1', 'us-west-2'], instanceType: 'g6e.xlarge', store, now: () => 2000 });
+  assert.equal(r.best, null);
+  assert.equal(typeof r.error, 'string');
+  assert.equal(store.putCalls.length, 0, 'errors are not cached');
+});
+
+test('getSpotScores (per-type) serves a cached (type, regionSet) result within TTL without calling EC2', async () => {
+  const calls = [];
+  // Key = type | capacity | sorted-region-set.
+  const store = fakeScoreStore({
+    'g6e.xlarge|1|eu-central-1,us-east-1,us-west-2': { best: { region: 'us-west-2', score: 8 }, scores: [{ region: 'us-west-2', score: 8 }], cachedAt: 1000 },
+  });
+  const ec2Factory = fakeScoreEc2Multi({ calls, perRegion: { 'us-east-1': 1 } })();
+  const r = await getSpotScores({
+    ec2Factory, regions: ['us-west-2', 'us-east-1', 'eu-central-1'], instanceType: 'g6e.xlarge', store, now: () => 1500, ttlSeconds: 3600,
+  });
+  assert.deepEqual(r.best, { region: 'us-west-2', score: 8 }, 'served from cache');
+  assert.equal(calls.length, 0, 'no EC2 call on a cache hit (config-limit safety)');
+});
+
+test('getSpotScores (per-type) refetches once the cached (type, regionSet) result is past TTL', async () => {
+  const calls = [];
+  const store = fakeScoreStore({
+    'g6e.xlarge|1|us-east-1': { best: { region: 'us-east-1', score: 2 }, scores: [{ region: 'us-east-1', score: 2 }], cachedAt: 1000 },
+  });
+  const ec2Factory = fakeScoreEc2Multi({ calls, perRegion: { 'us-east-1': 9 } })();
+  const r = await getSpotScores({ ec2Factory, regions: ['us-east-1'], instanceType: 'g6e.xlarge', store, now: () => 1000 + 3601, ttlSeconds: 3600 });
+  assert.deepEqual(r.best, { region: 'us-east-1', score: 9 }, 'stale cache refreshed');
+  assert.equal(calls.length, 1, 'one fresh call after TTL');
+});
+
+test('getSpotScores (per-type) caches a non-empty result under the (type, regionSet) key', async () => {
+  const store = fakeScoreStore();
+  const ec2Factory = fakeScoreEc2Multi({ perRegion: { 'us-east-1': 4, 'us-west-2': 7 } })();
+  await getSpotScores({ ec2Factory, regions: ['us-west-2', 'us-east-1'], instanceType: 'g6e.xlarge', store, now: () => 2000 });
+  assert.equal(store.putCalls.length, 1, 'non-empty result is cached');
+  assert.equal(store.putCalls[0].key, 'g6e.xlarge|1|us-east-1,us-west-2', 'key = type | capacity | sorted region set');
+  assert.deepEqual(store.putCalls[0].value.best, { region: 'us-west-2', score: 7 });
+});
+
+test('getSpotScores (per-type) caps RegionNames at 10 (AWS limit)', async () => {
+  const calls = [];
+  const many = Array.from({ length: 14 }, (_, i) => `r${i}`);
+  const ec2Factory = fakeScoreEc2Multi({ calls, perRegion: { r0: 5 } })();
+  await getSpotScores({ ec2Factory, regions: many, instanceType: 'g6e.xlarge', store: fakeScoreStore(), now: () => 1000 });
+  assert.equal(calls.length, 1, 'still one call');
+  assert.ok(calls[0].regionNames.length <= 10, 'no more than 10 regions in the request');
+});
+
