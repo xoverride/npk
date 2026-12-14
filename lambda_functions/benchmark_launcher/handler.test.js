@@ -623,19 +623,21 @@ test('allocation strategy defaults to lowestPrice when env unset', async () => {
   assert.equal(m.fleets[0].SpotFleetRequestConfig.AllocationStrategy, 'lowestPrice');
 });
 
-test('allocation strategy passes through a valid configured value on every fleet', async () => {
+test('configured strategy reaches every fleet as the requestSpotFleet camelCase enum', async () => {
+  // Operator sets the hyphenated AWS-doc form; the fleet must carry the camelCase API value
+  // (requestSpotFleet rejects 'price-capacity-optimized' with InvalidParameterValue).
   const m = makeDeps({ env: { ...makeEnv(), benchmarkAllocationStrategy: 'price-capacity-optimized' } });
   await handler(ev({ types: ['g5.xlarge', 'g5.2xlarge'], region: 'us-east-1' }), m.deps);
   assert.ok(m.fleets.length >= 2, 'multi-type launch issues a fleet per type');
   for (const f of m.fleets) {
-    assert.equal(f.SpotFleetRequestConfig.AllocationStrategy, 'price-capacity-optimized');
+    assert.equal(f.SpotFleetRequestConfig.AllocationStrategy, 'priceCapacityOptimized');
   }
 });
 
-test('capacity-optimized is accepted', async () => {
+test('capacity-optimized maps to the camelCase capacityOptimized enum', async () => {
   const m = makeDeps({ env: { ...makeEnv(), benchmarkAllocationStrategy: 'capacity-optimized' } });
   await handler(ev({ types: ['g5.xlarge'], region: 'us-east-1' }), m.deps);
-  assert.equal(m.fleets[0].SpotFleetRequestConfig.AllocationStrategy, 'capacity-optimized');
+  assert.equal(m.fleets[0].SpotFleetRequestConfig.AllocationStrategy, 'capacityOptimized');
 });
 
 test('invalid allocation strategy falls back to lowestPrice', async () => {
