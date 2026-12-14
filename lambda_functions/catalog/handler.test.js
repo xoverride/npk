@@ -271,30 +271,12 @@ test('handler still returns 200 with the hardware catalog when listSpeeds throws
   assert.ok(Object.values(families).every((f) => f.speeds === undefined));
 });
 
-// --- Task 1 (revision): score the SELECTION as one configuration, cached ~1h ---------
+// --- Spot scoring: per-type across all regions, one configuration per type, cached ~1h --
 //
 // AWS limits new request configurations to ~10 per 24h (MaxConfigLimitExceeded, NOT
-// increasable), and a multi-type call returns ONE blended region score. So the backend
-// scores the operator's SELECTION as ONE configuration (one call, one score) and caches
-// each configuration keyed by (sorted types | capacity | region), ~1h TTL, non-empty only.
-
-// Fake EC2 modeling the REAL getSpotPlacementScores: scores the WHOLE request and returns
-// ONE { Region, Score } entry (no InstanceType). `score` is the blended score it returns;
-// `score: null` models AWS returning no score (empty SpotPlacementScores).
-function fakeScoreEc2(opts) {
-  const o = opts || {};
-  return () => (region) => ({
-    getSpotPlacementScores: (params) => ({
-      promise: async () => {
-        if (o.calls) o.calls.push({ region, types: params.InstanceTypes });
-        if (o.throws) throw new Error('throttled');
-        const score = o.score === undefined ? 7 : o.score;
-        if (score === null) return { SpotPlacementScores: [] };
-        return { SpotPlacementScores: [{ Region: params.RegionNames[0], Score: score }] };
-      },
-    }),
-  });
-}
+// increasable). One type scored across up to 10 regions is ONE configuration, so the
+// backend scores each selected TYPE across all enabled regions (one call per type) and
+// caches each keyed by (type | capacity | sorted region set), ~1h TTL, non-empty only.
 
 // Minimal in-memory store with just the spot-score cache helpers.
 function fakeScoreStore(seed) {
@@ -306,89 +288,31 @@ function fakeScoreStore(seed) {
   };
 }
 
-test('getSpotScores scores the selected set as ONE call and returns one blended score', async () => {
-  const calls = [];
-  const store = fakeScoreStore();
-  const ec2Factory = fakeScoreEc2({ calls, score: 6 })();
-  const r = await getSpotScores({ ec2Factory, region: 'us-east-1', instanceTypes: ['g5.xlarge', 'g6f.large'], store, now: () => 1000 });
-  assert.equal(r.region, 'us-east-1');
-  assert.equal(typeof r.fetchedAt, 'number');
-  assert.deepEqual(r.types.slice().sort(), ['g5.xlarge', 'g6f.large']);
-  assert.equal(r.score, 6, 'one blended score for the whole selection');
-  assert.equal(calls.length, 1, 'exactly ONE getSpotPlacementScores call for the set (config-limit safe)');
-  assert.equal(calls[0].types.length, 2, 'both types in the single call');
-  assert.equal(r.error, undefined);
-});
-
-test('getSpotScores serves a cached configuration within TTL without calling EC2', async () => {
-  const calls = [];
-  // Cache seeded for the sorted-key of this selection, fresh (cachedAt 1000, now 1500, ttl 3600).
-  const store = fakeScoreStore({ 'g5.xlarge,g6f.large|1|us-east-1': { score: 4, cachedAt: 1000 } });
-  const ec2Factory = fakeScoreEc2({ calls, score: 9 })();
-  const r = await getSpotScores({ ec2Factory, region: 'us-east-1', instanceTypes: ['g6f.large', 'g5.xlarge'], store, now: () => 1500, ttlSeconds: 3600 });
-  assert.equal(r.score, 4, 'served from cache');
-  assert.equal(calls.length, 0, 'no EC2 call on a cache hit (config-limit safety)');
-});
-
-test('getSpotScores refetches once the cached configuration is past TTL', async () => {
-  const calls = [];
-  const store = fakeScoreStore({ 'g5.xlarge|1|us-east-1': { score: 4, cachedAt: 1000 } });
-  const ec2Factory = fakeScoreEc2({ calls, score: 9 })();
-  const r = await getSpotScores({ ec2Factory, region: 'us-east-1', instanceTypes: ['g5.xlarge'], store, now: () => 1000 + 3601, ttlSeconds: 3600 });
-  assert.equal(r.score, 9, 'stale cache is refreshed');
-  assert.equal(calls.length, 1, 'one fresh call after TTL');
-});
-
-test('getSpotScores caches a non-empty result', async () => {
-  const store = fakeScoreStore();
-  const ec2Factory = fakeScoreEc2({ score: 8 })();
-  await getSpotScores({ ec2Factory, region: 'us-east-1', instanceTypes: ['g5.xlarge'], store, now: () => 2000 });
-  assert.equal(store.putCalls.length, 1, 'non-empty score is cached');
-  assert.equal(store.putCalls[0].key, 'g5.xlarge|1|us-east-1');
-  assert.equal(store.putCalls[0].value.score, 8);
-});
-
-test('getSpotScores does NOT cache an empty result (a throttle must not poison the TTL)', async () => {
-  const store = fakeScoreStore();
-  const ec2Factory = fakeScoreEc2({ score: null })(); // AWS returned no score
-  const r = await getSpotScores({ ec2Factory, region: 'us-east-1', instanceTypes: ['g5.xlarge'], store, now: () => 2000 });
-  assert.equal(r.score, null);
-  assert.equal(store.putCalls.length, 0, 'empty result is not cached');
-});
-
-test('getSpotScores on EC2 error returns score null + error string, never throws, not cached', async () => {
-  const store = fakeScoreStore();
-  const ec2Factory = fakeScoreEc2({ throws: true })();
-  const r = await getSpotScores({ ec2Factory, region: 'us-east-1', instanceTypes: ['g5.xlarge'], store, now: () => 2000 });
-  assert.equal(r.score, null);
-  assert.equal(typeof r.error, 'string');
-  assert.equal(store.putCalls.length, 0, 'errors are not cached');
-});
-
-test('handler GET /catalog/spot-scores?types=a,b scores that selection', async () => {
+test('handler GET /catalog/spot-scores?type=<one> scores that type across all regions + best', async () => {
   const store = fakeStore(null);
+  const multiRegions = ['us-east-1', 'us-west-2'];
   const res = await handler(
-    { path: '/v1/catalog/spot-scores', httpMethod: 'GET', queryStringParameters: { types: 'g5.xlarge,g6f.large' }, headers: {} },
-    { store, ec2Factory: fakeEc2Factory([]), scoreEc2Factory: fakeScoreEc2({ score: 5 })(), regions }
+    { path: '/v1/catalog/spot-scores', httpMethod: 'GET', queryStringParameters: { type: 'g6e.xlarge' }, headers: {} },
+    { store, ec2Factory: fakeEc2Factory([]), scoreEc2Factory: fakeScoreEc2Multi({ perRegion: { 'us-east-1': 3, 'us-west-2': 8 } })(), regions: multiRegions }
   );
   assert.equal(res.statusCode, 200);
   const body = JSON.parse(res.body);
-  assert.equal(body.region, 'us-east-1');
-  assert.equal(body.score, 5, 'the selection gets one blended score');
-  assert.deepEqual(body.types.slice().sort(), ['g5.xlarge', 'g6f.large']);
+  assert.equal(body.instanceType, 'g6e.xlarge');
+  assert.ok(Array.isArray(body.scores), 'per-region scores array');
+  assert.deepEqual(body.best, { region: 'us-west-2', score: 8 }, 'best region across the enabled regions');
 });
 
-test('handler GET /catalog/spot-scores with no types returns score null and calls no EC2', async () => {
+test('handler GET /catalog/spot-scores with no type returns best null and calls no EC2', async () => {
   const store = fakeStore(null);
   const calls = [];
   const res = await handler(
     { path: '/v1/catalog/spot-scores', httpMethod: 'GET', queryStringParameters: null, headers: {} },
-    { store, ec2Factory: fakeEc2Factory([]), scoreEc2Factory: fakeScoreEc2({ calls, score: 5 })(), regions }
+    { store, ec2Factory: fakeEc2Factory([]), scoreEc2Factory: fakeScoreEc2Multi({ calls, perRegion: { 'us-east-1': 5 } })(), regions }
   );
   assert.equal(res.statusCode, 200);
   const body = JSON.parse(res.body);
-  assert.equal(body.score, null, 'nothing selected → no score');
-  assert.equal(calls.length, 0, 'no selection → no EC2 call');
+  assert.equal(body.best, null, 'nothing selected → no best');
+  assert.equal(calls.length, 0, 'no type → no EC2 call');
 });
 
 test('handler GET /catalog (no /spot-scores) still returns the catalog', async () => {

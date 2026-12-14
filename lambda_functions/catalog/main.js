@@ -135,13 +135,6 @@ function corsHeaders(event) {
 const SPOT_SCORE_CAPACITY = 1; // one instance per type, matching our launch shape
 const SPOT_SCORE_TTL_SECONDS = 3600; // AWS refreshes scores ~daily; 1h keeps us well under the limit
 
-// Cache key for a scored configuration: sorted types | capacity | region. The SAME
-// selection reuses the SAME key (and the SAME AWS "request configuration"), so repeats
-// never mint new configurations — the ~10-config/24h cap (non-increasable) demands this.
-function spotScoreKey(types, region) {
-  return `${types.slice().sort().join(',')}|${SPOT_SCORE_CAPACITY}|${region}`;
-}
-
 // Cache key for a per-type, multi-region configuration: type | capacity | sorted region
 // set. One type scored across all its regions is ONE AWS "request configuration"; the
 // same type + same region set reuses the SAME key (and the SAME configuration), so
@@ -198,54 +191,11 @@ async function getSpotScoresByType({ ec2Factory, regions, instanceType, store, n
   }
 }
 
-// Spot placement score (1..10) for the operator's SELECTION, treated as ONE AWS request
-// configuration. AWS scores the whole request and returns a single blended score, which
-// is exactly the "will this fleet get capacity" signal we want. Cached ~1h in the store
-// (non-empty results only, so a throttle can't blank the score for a whole TTL). Fails
-// SOFT: any error → { score: null, error } with HTTP 200 upstream; scores are advisory.
-async function getSpotScores({ ec2Factory, region, regions, instanceType, instanceTypes, store, now, ttlSeconds }) {
-  // Per-type, multi-region mode: score one type across `regions`, return per-region
-  // scores + best. (Task 2 routes the endpoint here; blended mode below is legacy.)
-  if (instanceType) {
-    return getSpotScoresByType({ ec2Factory, regions, instanceType, store, now, ttlSeconds });
-  }
-  const clock = typeof now === 'function' ? now : () => Math.floor(Date.now() / 1000);
-  const ttl = typeof ttlSeconds === 'number' ? ttlSeconds : SPOT_SCORE_TTL_SECONDS;
-  const fetchedAt = clock();
-  const types = Array.from(new Set(instanceTypes || [])).filter(Boolean);
-  if (!types.length) return { region, fetchedAt, types: [], score: null };
-
-  const key = spotScoreKey(types, region);
-  if (store && typeof store.getSpotScoreCache === 'function') {
-    try {
-      const cached = await store.getSpotScoreCache(key);
-      if (cached && typeof cached.score === 'number' && (fetchedAt - cached.cachedAt) < ttl) {
-        return { region, fetchedAt, types, score: cached.score, cached: true };
-      }
-    } catch (e) {
-      console.error('catalog: spot-score cache read failed', e && e.message);
-    }
-  }
-
-  try {
-    const res = await ec2Factory(region)
-      .getSpotPlacementScores({ InstanceTypes: types, TargetCapacity: SPOT_SCORE_CAPACITY, RegionNames: [region] })
-      .promise();
-    const entry = ((res && res.SpotPlacementScores) || [])[0];
-    const score = entry && typeof entry.Score === 'number' ? entry.Score : null;
-    // Cache ONLY a real score; an empty/throttled result must not poison the TTL.
-    if (score !== null && store && typeof store.putSpotScoreCache === 'function') {
-      try {
-        await store.putSpotScoreCache(key, { score, cachedAt: fetchedAt });
-      } catch (e) {
-        console.error('catalog: spot-score cache write failed', e && e.message);
-      }
-    }
-    return { region, fetchedAt, types, score };
-  } catch (e) {
-    console.error('catalog: getSpotPlacementScores failed', e && e.message);
-    return { region, fetchedAt, types, score: null, error: String(e && e.message) };
-  }
+// Public entry for spot placement scoring: per-type, across all enabled regions, one AWS
+// request configuration. (The former blended ?types=a,b mode is removed — no caller used
+// it after the per-type endpoint; see the design doc.)
+async function getSpotScores(opts) {
+  return getSpotScoresByType(opts);
 }
 
 async function handler(event, deps = {}) {
@@ -263,18 +213,15 @@ async function handler(event, deps = {}) {
       regions,
     });
 
-    // Spot-scores sub-route: ONE blended placement score for the operator's SELECTION,
-    // passed as ?types=a,b. Scoring the selection (not the whole catalog) keeps us to one
-    // AWS "request configuration" per call — the ~10-config/24h cap is non-increasable.
+    // Spot-scores sub-route: per-type placement score across all enabled regions for ONE
+    // instance type, passed as ?type=<one>. One type × N(≤10) regions is a SINGLE AWS
+    // "request configuration" — the ~10-config/24h cap is non-increasable. Returns per-
+    // region scores + the best region. Fails SOFT (best: null) with HTTP 200.
     const path = String((event && (event.path || event.resource)) || '').replace(/\/+$/, '');
     if (event && event.httpMethod === 'GET' && /\/spot-scores$/.test(path)) {
-      const instanceTypes = String(qs.types || '')
-        .split(',')
-        .map((t) => t.trim())
-        .filter(Boolean);
+      const instanceType = String(qs.type || '').trim();
       const scoreEc2Factory = deps.scoreEc2Factory || deps.ec2Factory || defaultEc2Factory;
-      const region = regions[0];
-      const result = await getSpotScores({ ec2Factory: scoreEc2Factory, region, instanceTypes, store });
+      const result = await getSpotScores({ ec2Factory: scoreEc2Factory, regions, instanceType, store });
       return { statusCode: 200, headers, body: JSON.stringify(result) };
     }
     let body = catalog;
