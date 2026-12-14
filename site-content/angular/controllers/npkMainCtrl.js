@@ -756,11 +756,14 @@ angular
     $scope.selectInstance = function(instance) {
       $scope.selectedInstance = instance;
 
-      // Advisory: score ONLY the selected instance (one config), lazily. pricingSvc
-      // caches per selection, so re-selecting makes no new request. Never rejects.
+      // Advisory: score ONLY the selected instance across all enabled regions (one config),
+      // lazily. pricingSvc caches per type, so re-selecting makes no new request. Never
+      // rejects. Store { score, region } from the best region so the badge can name it.
       if (instance && instance.instanceType) {
-        pricingSvc.getSpotScore([instance.instanceType]).then(function(s) {
-          $scope.spotScores[instance.instanceType] = s;
+        pricingSvc.getSpotScore(instance.instanceType).then(function(r) {
+          $scope.spotScores[instance.instanceType] = (r && r.best)
+            ? { score: r.best.score, region: r.best.region }
+            : { score: null, region: null };
           $scope.$applyAsync();
         });
       }
@@ -840,7 +843,11 @@ angular
     $scope.spotScores = {};
     $scope.spotScoreFor = function(type) {
       var s = $scope.spotScores[type];
-      return (typeof s === 'number') ? s : null;
+      return (s && typeof s.score === 'number') ? s.score : null;
+    };
+    $scope.spotScoreRegion = function(type) {
+      var s = $scope.spotScores[type];
+      return (s && s.region) ? s.region : null;
     };
     $scope.spotScoreClass = function(type) {
       var s = $scope.spotScoreFor(type);
