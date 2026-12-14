@@ -84,10 +84,22 @@ function resolveDeps(deps) {
   };
 }
 
+// The ONLY admin settings the launcher is permitted to read at runtime. This is the
+// application-level half of a defense-in-depth pair with the IAM grant: the role's policy
+// is scoped to dynamodb:GetItem on the Settings table under LeadingKeys=['admin'] (admin
+// partition only — IAM cannot filter by sort key), and this allowlist narrows that to the
+// exact two keys the launcher needs. A request for any other key is refused before it ever
+// reaches DynamoDB, so a future code change cannot silently widen what the launcher reads.
+const ALLOWED_SETTING_KEYS = new Set(['benchmarkHashModes', 'benchmarkWordlistModes']);
+
 // Default readSetting: Settings item {userid:'admin', keyid:'setting:<name>'}; value is S, N, or L of S.
-async function readSettingFromTable(env, settingKey) {
-  const { DynamoDB } = require('aws-sdk');
-  const res = await new DynamoDB().getItem({
+// Rejects any key outside ALLOWED_SETTING_KEYS without issuing a DynamoDB call.
+async function readSettingFromTable(env, settingKey, ddb) {
+  if (!ALLOWED_SETTING_KEYS.has(settingKey)) {
+    throw new Error(`readSetting: key "${settingKey}" is not in the launcher allowlist`);
+  }
+  const client = ddb || (() => { const { DynamoDB } = require('aws-sdk'); return new DynamoDB(); })();
+  const res = await client.getItem({
     TableName: env.settingsTable,
     Key: { userid: { S: 'admin' }, keyid: { S: `setting:${settingKey}` } },
   }).promise();
@@ -488,7 +500,7 @@ async function stopHandler(event, deps = {}) {
   return respond(d.env, event, 200, { state: 'stopped', runId: run.runId, stopped: true, cancelled, failed });
 }
 
-module.exports = { decodeSettingValue, handler, statusHandler, stopHandler, admit, normalizeTypes, spotPriceFor, renderUserdata, encodeUserData, DEFAULT_MAX_RUN_SECONDS, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES };
+module.exports = { decodeSettingValue, readSettingFromTable, ALLOWED_SETTING_KEYS, handler, statusHandler, stopHandler, admit, normalizeTypes, spotPriceFor, renderUserdata, encodeUserData, DEFAULT_MAX_RUN_SECONDS, DEFAULT_MAX_SPOT_PRICE, DEFAULT_BENCHMARK_MODES };
 
 // One LaunchSpecification per AZ subnet for this instance type.
 function buildSpecs({ type, imageId, template, subnets, env, region, maxCost, modes, wordlistModes }) {

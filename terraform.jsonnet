@@ -762,6 +762,21 @@ local benchmarkQuota(code) = if std.objectHas(benchmarkRegionQuotas, code) then 
 			resources: [
 				"${aws_dynamodb_table.gpu_catalog.arn}"
 			]
+		},{
+			// Runtime admin-setting reads (benchmarkHashModes, benchmarkWordlistModes) so an
+			// operator can override the benchmark mode list live without a redeploy. Scoped as
+			// tightly as IAM allows for item reads: GetItem only, and LeadingKeys=['admin'] so the
+			// launcher can read ONLY the admin partition (all non-sensitive config; no user data).
+			// IAM cannot filter by sort key, so the exact two-key limit is enforced in code
+			// (ALLOWED_SETTING_KEYS in benchmark_launcher/main.js) as defense-in-depth.
+			sid: "ddbSettings",
+			actions: ["dynamodb:GetItem"],
+			resources: ["${aws_dynamodb_table.settings.arn}"],
+			condition: [{
+				test: "ForAllValues:StringEquals",
+				variable: "dynamodb:LeadingKeys",
+				values: ["admin"]
+			}]
 		}]
 	}),
 	'lambda-benchmark_parser.tf.json': lambda.lambda_function("benchmark_parser", {
