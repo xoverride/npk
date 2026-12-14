@@ -8,30 +8,30 @@ angular
 			catalogLoaded: false,
 			_catalogPromise: null,
 
-			// One blended spot placement score (1..10) for a SELECTION of instance types,
-			// from GET /catalog/spot-scores?types=a,b. AWS scores the request as one
-			// configuration and returns a single number — exactly the "will this fleet get
-			// capacity" signal. Advisory only: this NEVER rejects — any failure resolves to
-			// null, so the UI renders "—" and no page breaks. Cached in-memory per sorted
-			// type-key so re-selecting the same set makes no new request.
+			// Per-type spot placement score across all enabled regions, from
+			// GET /catalog/spot-scores?type=<one>. AWS scores one type across up to 10 regions
+			// as ONE request configuration and returns a per-region score list; the backend
+			// also picks `best` (the highest-scoring region). Returns
+			// { best: { region, score } | null, scores: [{ region, score }] }. Advisory only:
+			// this NEVER rejects — any failure resolves to { best: null, scores: [] }, so the
+			// UI renders "—" and no page breaks. Cached in-memory per single type so
+			// re-selecting the same type makes no new request.
 			_scoreCache: {},
 
-			getSpotScore: function(types) {
+			getSpotScore: function(type) {
 				const svc = this;
-				const list = (types || []).filter(Boolean);
-				if (!list.length) { return Promise.resolve(null); }
-				const key = list.slice().sort().join(',');
+				if (!type) { return Promise.resolve({ best: null, scores: [] }); }
+				const key = String(type);
 				if (key in svc._scoreCache) { return Promise.resolve(svc._scoreCache[key]); }
 
-				// Send the comma-joined types RAW (no encodeURIComponent). Instance types are
-				// URL-safe ([a-z0-9.-]) and the comma separator is fine unencoded. Pre-encoding
-				// the comma to %2C breaks the SigV4 signature: the aws-sign-web signer runs
-				// decodeURI() on the query value (which leaves %2C intact) then re-encodes it to
-				// %252C in the canonical request, while the browser sends %2C — the mismatch is
-				// rejected by API Gateway with a 403 (surfacing in the browser as a CORS error).
+				// Send the instance type RAW (no encodeURIComponent). Instance types are
+				// URL-safe ([a-z0-9.-]). Pre-encoding breaks the SigV4 signature: the
+				// aws-sign-web signer runs decodeURI() on the query value then re-encodes it,
+				// while the browser sends the original — the mismatch is rejected by API
+				// Gateway with a 403 (surfacing in the browser as a CORS error).
 				const params = {
 					method: 'GET',
-					url: 'https://' + APIGATEWAY_URL + '/v1/catalog/spot-scores?types=' + key,
+					url: 'https://' + APIGATEWAY_URL + '/v1/catalog/spot-scores?type=' + key,
 					headers: {},
 				};
 
@@ -40,12 +40,14 @@ angular
 						if (typeof data !== 'object' || data === null) {
 							try { data = JSON.parse(data); } catch (e) { data = {}; }
 						}
-						const score = (data && typeof data.score === 'number') ? data.score : null;
-						if (score !== null) { svc._scoreCache[key] = score; } // cache real scores only
-						resolve(score);
+						const best = (data && data.best && typeof data.best.score === 'number') ? data.best : null;
+						const scores = (data && Array.isArray(data.scores)) ? data.scores : [];
+						const result = { best: best, scores: scores };
+						if (best !== null) { svc._scoreCache[key] = result; } // cache real scores only
+						resolve(result);
 					}).fail(() => {
-						// Advisory: never reject. Resolve null; the UI renders "—".
-						resolve(null);
+						// Advisory: never reject. Resolve a soft object; the UI renders "—".
+						resolve({ best: null, scores: [] });
 					});
 				});
 			},
